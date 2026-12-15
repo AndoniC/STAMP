@@ -603,7 +603,7 @@ Every vector is labelled with its length in centimetres, written along the vecto
 python tools/video_poly.py models/rfdetr_poly_fp16_768.trt media/video.mp4 media/out/video_ground.mp4 --ground media/video.json
 ```
 
-The JSON can take one of three forms. Lengths are in cm, unless `"units": "m"` or `"mm"` is given.
+The JSON can take one of three forms. Lengths are in cm, unless `"units": "m"` or `"mm"` is given. The full reference of the file, with every key, default, error message and an example of each form, is [docs/ground_plane.md](docs/ground_plane.md).
 
 | Form | Keys | Origin (0, 0) |
 |---|---|---|

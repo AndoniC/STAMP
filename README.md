@@ -24,7 +24,7 @@ With a ground-plane homography, those corners turn directly into position, headi
 - **YOLOX-Poly:** a convolution-only alternative for CPUs, NPUs and boards without an NVIDIA GPU.
 - **Export:** ONNX (FP32, FP16, INT8) and TensorRT (FP32, FP16, INT8).
 - **Video tool:** a GStreamer-based tool that writes annotated videos with a timing panel.
-- **Metric ground plane:** from a camera calibration or point correspondences, the video tool draws a metric grid and each object's position on the ground in centimetres.
+- **Metric ground plane:** from a camera calibration or point correspondences, the video tool draws a metric grid and each object's position on the ground in centimetres (calibration file format: [docs/ground_plane.md](docs/ground_plane.md)).
 - **Training data:** conversion from DAIR-V2X-I 3D cuboids to the footprint format, plus a synthetic dataset for smoke tests.
 
 ## Results
@@ -120,7 +120,7 @@ STAMP/
 ├── env/windows/           Portable Windows environment (create_package.bat) and its checks
 ├── docker/                Dockerfile (CUDA 12.8, Python 3.12); docker-compose.yaml is at the root
 ├── requirements/          Pinned requirements for Windows and Docker
-├── docs/                  Annotation convention, method, dataset, results, deployment, YOLOX-Poly
+├── docs/                  Annotation convention, method, ground-plane calibration, dataset, results, deployment, YOLOX-Poly
 ├── paper/                 LaTeX sources of the accompanying article
 ├── models/                Exported models (not versioned; see models/README.md)
 ├── INSTALL.md             Installation and step-by-step usage
@@ -136,6 +136,7 @@ STAMP/
 | [INSTALL.md](INSTALL.md) | Environments (portable Windows, Docker on Windows and Linux), training step by step, export, inference examples, videos |
 | [docs/annotation.md](docs/annotation.md) | Corner order, visibility, occlusions, COCO keypoints format |
 | [docs/method.md](docs/method.md) | Model changes, loss, ground homography |
+| [docs/ground_plane.md](docs/ground_plane.md) | Ground-plane calibration JSON for `video_poly.py --ground`: forms, keys, units, conventions, examples |
 | [docs/dair_v2x_i.md](docs/dair_v2x_i.md) | Converting DAIR-V2X-I 3D cuboids to footprints |
 | [docs/yolox_poly.md](docs/yolox_poly.md) | YOLOX-Poly design and training |
 | [docs/deployment.md](docs/deployment.md) | Using the models in another project, raw outputs, runtimes |
