@@ -463,6 +463,16 @@ class GroundPlane:
         colour, keep, alpha = self._layer
         return cv2.blendLinear(image, colour, keep, alpha)
 
+    def draw_floor(self, image: np.ndarray, scale: float) -> np.ndarray:
+        """Everything that belongs to the ground, on a copy of image: grid, horizon, vanishing points, axes, marks.
+
+        Draw it first, then the detections, then :meth:`draw_vectors` on top.
+        """
+        out = self.draw_grid(image)
+        self.draw_horizon(out, scale * 0.8)
+        self.draw_axes(out, scale)
+        return out
+
     # ------------------------------------------------------------------------------ horizon, vanishing points
     def vanishing_points(self) -> list[tuple[str, np.ndarray]]:
         """Image vanishing points of the X and Y ground directions that fall inside the image."""
@@ -629,10 +639,9 @@ class GroundPlane:
         return g.reshape(-1, k, 2).mean(axis=1), valid.reshape(-1, k).all(axis=1)
 
     def draw_vectors(self, image: np.ndarray, detections, scale: float, colours=None) -> np.ndarray:
-        """Axes, plus three vectors per object: origin -> centre, (0, cy) -> centre and (cx, 0) -> centre."""
+        """Three vectors per object: origin -> centre, (0, cy) -> centre and (cx, 0) -> centre (the floor is drawn
+        by :meth:`draw_floor`)."""
         out = image.copy()
-        self.draw_horizon(out, scale * 0.8)
-        self.draw_axes(out, scale)
         centres, valid = self.object_points(detections)
         small = scale * 0.8
         for i, ((cx, cy), ok) in enumerate(zip(centres, valid)):

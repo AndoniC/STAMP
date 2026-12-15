@@ -6,6 +6,8 @@
 - the axes and distance marks;
 - the position of every object on the ground, in centimetres.
 
+It draws the floor first, then the detections, then the position vectors. Over the grid, the detections are thicker, outlined and use a palette without the grid and vector colours (see INSTALL.md §6.2).
+
 This page is the reference for that file. The code is in [`stamp/ground_plane.py`](../stamp/ground_plane.py), and [INSTALL.md §6.2](../INSTALL.md) describes what is drawn.
 
 ## Example

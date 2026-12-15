@@ -97,6 +97,13 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
 DEFAULT_VIDEO_MERGE = "van=car"  # --merge default; 'none' turns it off
 # Up to this many classes the panel lists them all; above it, only those present in the frame.
 MAX_PANEL_CLASSES = 12
+# Class colours (boxes, polygons, panel). With --ground the default palette clashes with the grid (red,
+# green) and the position vectors (magenta, cyan, yellow), so main() switches to GROUND_PALETTE:
+# person white, car orange, truck blue, bus violet, bicycle peach, motorcycle steel blue.
+PALETTE = sv.ColorPalette.DEFAULT
+GROUND_PALETTE = sv.ColorPalette.from_hex(
+    ["#FFFFFF", "#FF8C00", "#1464FF", "#9650DC", "#FFC896", "#78AAC8", "#FFA05A", "#B4B4B4"]
+)
 # GStreamer shipped with the package (runtime of the official 1.28.1 MSVC build), then a system install.
 # Package GStreamer folder (Windows).
 GST_PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "gstreamer" / "1.0" / "msvc_x86_64"
@@ -853,7 +860,7 @@ def panel_lines(
     counts = np.bincount(detections.class_id, minlength=len(model.class_names)) if len(detections) else None
     # One line per class (2-space indent marks it as a "class line") with that class's colour.
     per_class = [
-        (f"  {name}", str(int(counts[i]) if counts is not None else 0), sv.ColorPalette.DEFAULT.by_idx(i).as_bgr())
+        (f"  {name}", str(int(counts[i]) if counts is not None else 0), PALETTE.by_idx(i).as_bgr())
         for i, name in enumerate(model.class_names)
         # Classes merged into another (e.g. van) are hidden because they would always be 0.
         if name not in model.merge
@@ -1041,11 +1048,27 @@ def even_canvas(image: np.ndarray) -> np.ndarray:
     return image
 
 
-def draw_detections(image: np.ndarray, detections: sv.Detections) -> np.ndarray:
-    """Boxes and ground polygons; boxes only when the model gives no polygon (plain detectors)."""
+def draw_detections(image: np.ndarray, detections: sv.Detections, bold: bool = False) -> np.ndarray:
+    """Boxes and ground polygons; boxes only when the model gives no polygon (plain detectors).
+
+    ``bold`` (used over the ground grid): thicker lines with a black outline and a stronger fill, so the detections
+    stand out from the grid lines.
+    """
+    # Over the ground grid: black outline under boxes, polygons and front edges.
+    thickness = 4 if bold else 2
+    if bold and len(detections):
+        image = image.copy()
+        for index, box in enumerate(np.round(detections.xyxy).astype(int)):
+            cv2.rectangle(image, (box[0], box[1]), (box[2], box[3]), (0, 0, 0), thickness // 2 + 3)
+            if "polygon" in detections.data:
+                polygon = np.round(detections.data["polygon"][index]).astype(np.int32)
+                cv2.polylines(image, [polygon], True, (0, 0, 0), thickness + 4, cv2.LINE_AA)
+                cv2.line(image, tuple(polygon[0]), tuple(polygon[1]), (0, 0, 0), thickness * 2 + 4, cv2.LINE_AA)
     # Polygon model: boxes + filled polygon + marked front side.
     if "polygon" in detections.data:
-        return draw_ground_polygons(image, detections)
+        return draw_ground_polygons(
+            image, detections, thickness=thickness, fill_opacity=0.35 if bold else 0.25, palette=PALETTE
+        )
     # Copy so the original frame is left untouched.
     annotated = image.copy()
     # Draw each box.
@@ -1053,9 +1076,9 @@ def draw_detections(image: np.ndarray, detections: sv.Detections) -> np.ndarray:
         # Detection class (0 if the model gives no class).
         class_id = int(detections.class_id[index]) if detections.class_id is not None else 0
         # Class colour, the same palette as the panel.
-        colour = sv.ColorPalette.DEFAULT.by_idx(class_id).as_bgr()
+        colour = PALETTE.by_idx(class_id).as_bgr()
         # Box rectangle.
-        cv2.rectangle(annotated, (box[0], box[1]), (box[2], box[3]), colour, 2)
+        cv2.rectangle(annotated, (box[0], box[1]), (box[2], box[3]), colour, thickness)
     # Annotated image.
     return annotated
 
@@ -1063,7 +1086,7 @@ def draw_detections(image: np.ndarray, detections: sv.Detections) -> np.ndarray:
 def class_colours(detections: sv.Detections) -> list[tuple[int, int, int]]:
     """BGR colour of each detection, from the same palette as the boxes and polygons."""
     ids = detections.class_id if detections.class_id is not None else np.zeros(len(detections), int)
-    return [sv.ColorPalette.DEFAULT.by_idx(int(i)).as_bgr() for i in ids]
+    return [PALETTE.by_idx(int(i)).as_bgr() for i in ids]
 
 
 class Renderer:
@@ -1117,7 +1140,8 @@ class Renderer:
                 if self.ground is None:
                     annotated = draw_detections(image, detections)
                 else:
-                    annotated = draw_detections(self.ground.draw_grid(image), detections)
+                    # Order: floor (grid, horizon, axes, marks), then detections, then position vectors.
+                    annotated = draw_detections(self.ground.draw_floor(image, self.scale), detections, bold=True)
                     annotated = self.ground.draw_vectors(annotated, detections, self.scale, class_colours(detections))
                 # Add the panel and pad to the size the encoder needs.
                 canvas = even_canvas(compose(annotated, lines, args.info, args.panel_size, self.scale))
@@ -1273,6 +1297,9 @@ def main() -> None:
     # Start the drawing/encoding thread.
     # Ground plane for the frame size, if --ground was given.
     ground = GroundPlane.from_json(args.ground, source.width, source.height) if args.ground else None
+    if ground is not None:
+        global PALETTE
+        PALETTE = GROUND_PALETTE
     if ground is not None:
         horizon = ground.horizon_v()
         print(f"Ground plane: {ground.source}; horizon at v={horizon:.0f} px" if horizon is not None

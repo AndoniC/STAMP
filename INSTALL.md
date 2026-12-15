@@ -599,6 +599,14 @@ With a calibration JSON, `video_poly.py` computes the ground homography and draw
 
 Every vector is labelled with its length in centimetres, written along the vector.
 
+**Drawing order:** first the floor (grid, horizon, vanishing points, axes and distance marks), then the detections (boxes and footprint polygons), then the position vectors.
+
+**Detections over the grid:**
+- they are drawn thicker, with a black outline and a stronger fill;
+- they use their own class palette, without the red and green of the grid or the magenta, cyan and yellow of the vectors: person white, car orange, truck blue, bus violet, bicycle peach, motorcycle steel blue;
+- the panel uses the same colours;
+- without `--ground`, the usual palette and line widths are kept.
+
 ```bash
 python tools/video_poly.py models/rfdetr_poly_fp16_768.trt media/video.mp4 media/out/video_ground.mp4 --ground media/video.json
 ```
