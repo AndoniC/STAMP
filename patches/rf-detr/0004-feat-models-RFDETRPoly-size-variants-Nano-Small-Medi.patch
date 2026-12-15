@@ -1,0 +1,294 @@
+From dcda80bfdad156ce9118c912ee466920fbbde0a8 Mon Sep 17 00:00:00 2001
+From: andonic <acortes@vicomtech.org>
+Date: Mon, 14 Dec 2026 15:14:40 +0100
+Subject: [PATCH] feat(models): RFDETRPoly size variants (Nano, Small, Medium,
+ Large)
+
+Add RFDETRPolyNano, RFDETRPolySmall, RFDETRPolyMedium and RFDETRPolyLarge:
+each detection size's architecture and pretrained weights plus the
+4-corner ground-footprint keypoint head of RFDETRPoly, trained with
+PolyTrainConfig.
+
+- _PolyKeypointFields mixin sets use_grouppose_keypoints, dual_projector,
+  dual_projector_kp_only and num_keypoints_per_class=[4] (pinned as
+  explicitly set, like RFDETRPolyConfig). Listed before the size config
+  so every other field stays the size's own.
+- num_queries/num_select drop to the keypoint preview's 100: the keypoint
+  branch runs per query, corner and training group, and 300 queries
+  tripled its activation memory. Loading slices checkpoint queries per
+  group.
+- The detection weights carry no keypoint head; it starts from random
+  initialisation (load_pretrain_weights loads non-strictly).
+- Registered in rfdetr.__all__ and _VARIANT_EXPORTS so from_checkpoint
+  reloads trained models with their class.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/rfdetr/__init__.py            |  8 +++++
+ src/rfdetr/config.py              | 48 +++++++++++++++++++++++++
+ src/rfdetr/detr.py                |  4 +++
+ src/rfdetr/variants.py            | 60 +++++++++++++++++++++++++++++++
+ tests/models/test_poly_variant.py | 58 ++++++++++++++++++++++++++++++
+ 5 files changed, 178 insertions(+)
+
+diff --git a/src/rfdetr/__init__.py b/src/rfdetr/__init__.py
+index aef4bc5d..2082d5ff 100644
+--- a/src/rfdetr/__init__.py
++++ b/src/rfdetr/__init__.py
+@@ -52,6 +52,10 @@ from rfdetr.variants import (
+     RFDETRMedium,
+     RFDETRNano,
+     RFDETRPoly,
++    RFDETRPolyLarge,
++    RFDETRPolyMedium,
++    RFDETRPolyNano,
++    RFDETRPolySmall,
+     RFDETRSeg2XLarge,
+     RFDETRSegLarge,
+     RFDETRSegMedium,
+@@ -68,6 +72,10 @@ __all__ = [
+     "from_checkpoint",
+     "RFDETRKeypointPreview",
+     "RFDETRPoly",
++    "RFDETRPolyLarge",
++    "RFDETRPolyMedium",
++    "RFDETRPolyNano",
++    "RFDETRPolySmall",
+     "RFDETRNano",
+     "RFDETRSmall",
+     "RFDETRMedium",
+diff --git a/src/rfdetr/config.py b/src/rfdetr/config.py
+index 1f279c36..f0708eef 100644
+--- a/src/rfdetr/config.py
++++ b/src/rfdetr/config.py
+@@ -57,6 +57,10 @@ __all__ = [
+     "RFDETRSeg2XLargeConfig",
+     "RFDETRKeypointPreviewConfig",
+     "RFDETRPolyConfig",
++    "RFDETRPolyLargeConfig",
++    "RFDETRPolyMediumConfig",
++    "RFDETRPolyNanoConfig",
++    "RFDETRPolySmallConfig",
+     "TrainConfig",
+     "SegmentationTrainConfig",
+     "KeypointTrainConfig",
+@@ -1246,6 +1250,50 @@ class RFDETRPolyConfig(RFDETRKeypointPreviewConfig):
+         return self
+ 
+ 
++class _PolyKeypointFields(BaseModel):
++    """Keypoint fields that turn a detection size config into its ground-footprint polygon twin.
++
++    Listed before the size config in the bases, so these defaults override the detection ones while every
++    architecture field (encoder, patch size, resolution, decoder depth, pretrained weights) stays the size's own. The
++    keypoint head matches the keypoint preview model's (group-pose keypoints, dual projector). The detection weights
++    have no keypoint head, so it starts from random initialisation and is learned during fine-tuning.
++
++    Queries drop from the detection sizes' 300 to the keypoint preview's 100: the keypoint branch runs per query, per
++    corner and per training group (``group_detr`` 13), so 300 queries tripled its activation memory (RF-DETR Nano at
++    batch 2 needed over 6 GB) for no gain on roadside scenes (at most 62 objects per DAIR-V2X-I image). Loading slices
++    the checkpoint's queries per group.
++    """
++
++    use_grouppose_keypoints: bool = True
++    dual_projector: bool = True
++    dual_projector_kp_only: bool = True
++    num_keypoints_per_class: list[int] = Field(default_factory=lambda: [4])
++    num_queries: int = 100
++    num_select: int = 100
++
++    @model_validator(mode="after")
++    def _pin_keypoint_schema(self) -> "_PolyKeypointFields":
++        """Treat the 4-corner schema as explicitly set, as :class:`RFDETRPolyConfig` does."""
++        self.model_fields_set.add("num_keypoints_per_class")
++        return self
++
++
++class RFDETRPolyNanoConfig(_PolyKeypointFields, RFDETRNanoConfig):
++    """RF-DETR Nano with the 4-corner ground-footprint head (384 px, 2 decoder layers, ``rf-detr-nano.pth``)."""
++
++
++class RFDETRPolySmallConfig(_PolyKeypointFields, RFDETRSmallConfig):
++    """RF-DETR Small with the 4-corner ground-footprint head (512 px, 3 decoder layers, ``rf-detr-small.pth``)."""
++
++
++class RFDETRPolyMediumConfig(_PolyKeypointFields, RFDETRMediumConfig):
++    """RF-DETR Medium with the 4-corner ground-footprint head (576 px, 4 decoder layers, ``rf-detr-medium.pth``)."""
++
++
++class RFDETRPolyLargeConfig(_PolyKeypointFields, RFDETRLargeConfig):
++    """RF-DETR Large with the 4-corner ground-footprint head (704 px, 4 decoder layers, ``rf-detr-large-2026.pth``)."""
++
++
+ class TrainConfig(BaseConfig):
+     """Training hyperparameters and auto-batching configuration.
+ 
+diff --git a/src/rfdetr/detr.py b/src/rfdetr/detr.py
+index a62f4c61..a0773ccb 100644
+--- a/src/rfdetr/detr.py
++++ b/src/rfdetr/detr.py
+@@ -189,6 +189,10 @@ _VARIANT_EXPORTS = (
+     "RFDETRMedium",
+     "RFDETRNano",
+     "RFDETRPoly",
++    "RFDETRPolyLarge",
++    "RFDETRPolyMedium",
++    "RFDETRPolyNano",
++    "RFDETRPolySmall",
+     "RFDETRSeg",
+     "RFDETRSeg2XLarge",
+     "RFDETRSegLarge",
+diff --git a/src/rfdetr/variants.py b/src/rfdetr/variants.py
+index e0805ad4..8c5b2533 100644
+--- a/src/rfdetr/variants.py
++++ b/src/rfdetr/variants.py
+@@ -16,6 +16,10 @@ __all__ = [
+     "RFDETRBase",
+     "RFDETRKeypointPreview",
+     "RFDETRPoly",
++    "RFDETRPolyNano",
++    "RFDETRPolySmall",
++    "RFDETRPolyMedium",
++    "RFDETRPolyLarge",
+     "RFDETRNano",
+     "RFDETRSmall",
+     "RFDETRMedium",
+@@ -46,6 +50,10 @@ from rfdetr.config import (
+     RFDETRMediumConfig,
+     RFDETRNanoConfig,
+     RFDETRPolyConfig,
++    RFDETRPolyLargeConfig,
++    RFDETRPolyMediumConfig,
++    RFDETRPolyNanoConfig,
++    RFDETRPolySmallConfig,
+     RFDETRSeg2XLargeConfig,
+     RFDETRSegLargeConfig,
+     RFDETRSegMediumConfig,
+@@ -116,6 +124,58 @@ class RFDETRPoly(RFDETR):
+     _train_config_class = PolyTrainConfig
+ 
+ 
++class RFDETRPolyNano(RFDETR):
++    """RF-DETR Nano with the 4-corner ground-footprint polygon head.
++
++    Same architecture, input size and starting weights as :class:`RFDETRNano`, plus the keypoint head of
++    :class:`RFDETRPoly` (4 ordered corners per object, trained with :class:`~rfdetr.config.PolyTrainConfig`). The
++    detection weights carry no keypoint head, so it is learned from scratch during fine-tuning.
++    """
++
++    size = "rfdetr-poly-nano"
++    _model_config_class = RFDETRPolyNanoConfig
++    _train_config_class = PolyTrainConfig
++
++
++class RFDETRPolySmall(RFDETR):
++    """RF-DETR Small with the 4-corner ground-footprint polygon head.
++
++    Same architecture, input size and starting weights as :class:`RFDETRSmall`, plus the keypoint head of
++    :class:`RFDETRPoly` (4 ordered corners per object, trained with :class:`~rfdetr.config.PolyTrainConfig`). The
++    detection weights carry no keypoint head, so it is learned from scratch during fine-tuning.
++    """
++
++    size = "rfdetr-poly-small"
++    _model_config_class = RFDETRPolySmallConfig
++    _train_config_class = PolyTrainConfig
++
++
++class RFDETRPolyMedium(RFDETR):
++    """RF-DETR Medium with the 4-corner ground-footprint polygon head.
++
++    Same architecture, input size and starting weights as :class:`RFDETRMedium`, plus the keypoint head of
++    :class:`RFDETRPoly` (4 ordered corners per object, trained with :class:`~rfdetr.config.PolyTrainConfig`). The
++    detection weights carry no keypoint head, so it is learned from scratch during fine-tuning.
++    """
++
++    size = "rfdetr-poly-medium"
++    _model_config_class = RFDETRPolyMediumConfig
++    _train_config_class = PolyTrainConfig
++
++
++class RFDETRPolyLarge(RFDETR):
++    """RF-DETR Large with the 4-corner ground-footprint polygon head.
++
++    Same architecture, input size and starting weights as :class:`RFDETRLarge`, plus the keypoint head of
++    :class:`RFDETRPoly` (4 ordered corners per object, trained with :class:`~rfdetr.config.PolyTrainConfig`). The
++    detection weights carry no keypoint head, so it is learned from scratch during fine-tuning.
++    """
++
++    size = "rfdetr-poly-large"
++    _model_config_class = RFDETRPolyLargeConfig
++    _train_config_class = PolyTrainConfig
++
++
+ class RFDETRSmall(RFDETR):
+     """Train an RF-DETR Small model.
+ 
+diff --git a/tests/models/test_poly_variant.py b/tests/models/test_poly_variant.py
+index 5ae88127..a34206f0 100644
+--- a/tests/models/test_poly_variant.py
++++ b/tests/models/test_poly_variant.py
+@@ -68,3 +68,61 @@ class TestPolyVariant:
+         from rfdetr.detr import _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
+ 
+         assert "RFDETRPoly" in _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
++
++
++_POLY_SIZES = [
++    ("RFDETRPolyNano", "RFDETRNanoConfig", "rfdetr-poly-nano"),
++    ("RFDETRPolySmall", "RFDETRSmallConfig", "rfdetr-poly-small"),
++    ("RFDETRPolyMedium", "RFDETRMediumConfig", "rfdetr-poly-medium"),
++    ("RFDETRPolyLarge", "RFDETRLargeConfig", "rfdetr-poly-large"),
++]
++_KEYPOINT_FIELDS = {"use_grouppose_keypoints", "dual_projector", "dual_projector_kp_only", "num_keypoints_per_class"}
++# Changed on purpose: the keypoint preview's query count (see _PolyKeypointFields).
++_QUERY_FIELDS = {"num_queries", "num_select"}
++
++
++class TestPolySizeVariants:
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_keeps_detection_architecture_and_weights(self, poly_name: str, base_name: str, size: str) -> None:
++        import rfdetr
++        import rfdetr.config
++
++        # Compared with the config classes: RFDETRLarge builds its config in get_model_config(), not via the attribute.
++        poly = getattr(rfdetr, poly_name)._model_config_class()
++        base = getattr(rfdetr.config, base_name)()
++        changed = _KEYPOINT_FIELDS | _QUERY_FIELDS
++        assert poly.model_dump(exclude=changed) == base.model_dump(exclude=changed)
++
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_four_corner_keypoint_head(self, poly_name: str, base_name: str, size: str) -> None:
++        import rfdetr
++
++        config = getattr(rfdetr, poly_name)._model_config_class()
++        assert (config.use_grouppose_keypoints, config.dual_projector, config.num_keypoints_per_class) == (True, True, [4])
++
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_keypoint_preview_query_count(self, poly_name: str, base_name: str, size: str) -> None:
++        import rfdetr
++
++        config = getattr(rfdetr, poly_name)._model_config_class()
++        reference = RFDETRKeypointPreviewConfig()
++        assert (config.num_queries, config.num_select) == (reference.num_queries, reference.num_select)
++
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_schema_counts_as_explicit(self, poly_name: str, base_name: str, size: str) -> None:
++        import rfdetr
++
++        assert "num_keypoints_per_class" in getattr(rfdetr, poly_name)._model_config_class().model_fields_set
++
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_size_and_train_config(self, poly_name: str, base_name: str, size: str) -> None:
++        import rfdetr
++
++        variant = getattr(rfdetr, poly_name)
++        assert (variant.size, variant._train_config_class) == (size, PolyTrainConfig)
++
++    @pytest.mark.parametrize(("poly_name", "base_name", "size"), _POLY_SIZES)
++    def test_checkpoint_model_name_resolves(self, poly_name: str, base_name: str, size: str) -> None:
++        from rfdetr.detr import _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
++
++        assert poly_name in _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
+-- 
+2.38.1.windows.1
+

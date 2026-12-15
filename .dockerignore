@@ -1,0 +1,14 @@
+# The build context is the repository root (docker/Dockerfile). Only send what the image needs: without this file
+# Docker would upload datasets, runs, models, the Windows Python and GStreamer (tens of GB).
+*
+!requirements/
+!docker/
+!patches/
+!pyproject.toml
+!README.md
+!LICENSE.txt
+!stamp/
+!tools/
+!deploy/
+**/__pycache__
+deploy/reference/*.jpg

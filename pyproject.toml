@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stamp"
+version = "0.1.0"
+description = "Ground-footprint polygons (4 ordered corners) for people and vehicles from a single camera, with RF-DETR and YOLOX."
+readme = "README.md"
+license = { file = "LICENSE.txt" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Andoni Cortés Vidal" },
+    { name = "Javier Barandiarán Martirena" },
+]
+keywords = ["object detection", "keypoints", "ground plane", "homography", "rf-detr", "yolox", "traffic"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+# The heavy dependencies (torch, the patched rf-detr, YOLOX, TensorRT, onnxruntime-gpu) are installed by
+# env/windows/create_package.bat or docker/Dockerfile; see INSTALL.md. Only the light ones are listed here.
+dependencies = [
+    "numpy",
+    "opencv-python",
+    "supervision",
+]
+
+[project.optional-dependencies]
+yolox = ["pycocotools", "loguru", "tabulate"]
+
+[project.urls]
+Repository = "https://github.com/AndoniC/STAMP"
+
+[tool.setuptools.packages.find]
+include = ["stamp*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

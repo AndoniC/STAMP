@@ -1,0 +1,427 @@
+From 43b7ab8ea89dd8ef891376c5abc6a2b3994a09fc Mon Sep 17 00:00:00 2001
+From: andonic <acortes@vicomtech.org>
+Date: Thu, 29 Oct 2026 19:21:44 +0100
+Subject: [PATCH 1/3] feat(datasets): option to keep keypoints moved outside
+ the image
+
+Add TrainConfig.keypoint_keep_out_of_image (default False). When enabled,
+the torchvision, Albumentations and Kornia augmentation paths keep labeled
+keypoints that fall outside the image instead of zeroing them, and
+downgrade visible ones (v=2) to v=1. Needed for ground-footprint polygons
+of objects truncated by the image border.
+
+The policy is carried by the RFDETR_KEYPOINT_KEEP_OUT_OF_IMAGE environment
+variable, set by RFDETRDataModule, so it reaches DataLoader workers started
+with spawn without threading a flag through every pipeline builder.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/rfdetr/config.py                         |   4 +
+ src/rfdetr/datasets/_aug_utils.py            |  66 ++++++++-
+ src/rfdetr/datasets/_torchvision.py          |  16 +-
+ src/rfdetr/datasets/kornia_transforms.py     |  15 +-
+ src/rfdetr/datasets/transforms.py            |  16 +-
+ src/rfdetr/training/module_data.py           |   3 +
+ tests/datasets/test_keypoint_out_of_image.py | 145 +++++++++++++++++++
+ 7 files changed, 247 insertions(+), 18 deletions(-)
+ create mode 100644 tests/datasets/test_keypoint_out_of_image.py
+
+diff --git a/src/rfdetr/config.py b/src/rfdetr/config.py
+index 5ba0ed90..25bdd8ec 100644
+--- a/src/rfdetr/config.py
++++ b/src/rfdetr/config.py
+@@ -1289,6 +1289,10 @@ class TrainConfig(BaseConfig):
+     keypoint_visible_loss_coef: float = 0
+     keypoint_nll_loss_coef: float = 0
+     keypoint_oks_sigmas: list[float] | None = None
++    # Keep labeled keypoints that augmentation moves outside the image (downgraded to v=1) instead of dropping them.
++    # Needed when keypoints describe geometry that may leave the frame, e.g. the ground footprint of a truncated
++    # object. Applied by RFDETRDataModule through rfdetr.datasets._aug_utils.set_keep_out_of_image_keypoints.
++    keypoint_keep_out_of_image: bool = False
+     # "webdataset" streams pre-packed tar shards instead of loose image files; see
+     # rfdetr.datasets.webdataset for the packer and the sizing contract it imposes on the loaders.
+     dataset_file: DatasetFile = "roboflow"
+diff --git a/src/rfdetr/datasets/_aug_utils.py b/src/rfdetr/datasets/_aug_utils.py
+index b5f42cf5..dba0b25d 100644
+--- a/src/rfdetr/datasets/_aug_utils.py
++++ b/src/rfdetr/datasets/_aug_utils.py
+@@ -7,8 +7,17 @@
+ 
+ from __future__ import annotations
+ 
++import os
+ from collections.abc import Callable, Sequence
+-from typing import Any
++from typing import Any, TypeVar
++
++import numpy as np
++import torch
++
++_MaskT = TypeVar("_MaskT", np.ndarray, torch.Tensor)
++
++# Environment variable carrying the out-of-image keypoint policy; see keep_out_of_image_keypoints().
++KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV = "RFDETR_KEYPOINT_KEEP_OUT_OF_IMAGE"
+ 
+ # Albumentations aliases that carry the same horizontal-flip semantics.
+ D4_ALIAS_NAMES: frozenset[str] = frozenset({"D4", "SquareSymmetry"})
+@@ -76,6 +85,61 @@ def keypoint_flip_permutation(flip_pairs: Sequence[int], num_keypoints: int) ->
+     return permutation
+ 
+ 
++def keep_out_of_image_keypoints() -> bool:
++    """Return whether augmentation keeps labeled keypoints that end up outside the image.
++
++    The policy travels through the environment rather than through the transform constructors so it reaches every
++    augmentation backend, including DataLoader workers started with ``spawn`` (the Windows default), without
++    threading a flag through each pipeline builder. :class:`~rfdetr.training.module_data.RFDETRDataModule` sets it
++    from ``TrainConfig.keypoint_keep_out_of_image``.
++
++    Returns:
++        ``True`` when ``RFDETR_KEYPOINT_KEEP_OUT_OF_IMAGE`` is ``"1"``.
++    """
++    return os.environ.get(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV) == "1"
++
++
++def set_keep_out_of_image_keypoints(enabled: bool) -> None:
++    """Set the out-of-image keypoint policy read by :func:`keep_out_of_image_keypoints`.
++
++    Args:
++        enabled: Keep out-of-image keypoints when ``True``; restore the default dropping behavior when ``False``.
++    """
++    if enabled:
++        os.environ[KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV] = "1"
++    else:
++        os.environ.pop(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, None)
++
++
++def out_of_image_keypoint_masks(visibility: _MaskT, inside: _MaskT) -> tuple[_MaskT, _MaskT | None]:
++    """Decide which augmented keypoints to drop and which to downgrade to "not visible".
++
++    By default a keypoint is dropped (zeroed) when it is unlabeled (``v <= 0``) or lies outside the image. With
++    :func:`keep_out_of_image_keypoints` enabled, a labeled keypoint outside the image is kept, because it still
++    supervises its location (e.g. the ground-footprint corner of a truncated object); one labeled visible
++    (``v == 2``) is downgraded to ``v = 1`` since it can no longer be seen.
++
++    Works on NumPy arrays and torch tensors alike.
++
++    Args:
++        visibility: Visibility values, any shape.
++        inside: Boolean mask of the same shape, ``True`` where the keypoint lies inside the image.
++
++    Returns:
++        ``(drop, downgrade)`` boolean masks. ``downgrade`` is ``None`` when the default policy is active.
++
++    Examples:
++        >>> import numpy as np
++        >>> drop, downgrade = out_of_image_keypoint_masks(np.array([2.0, 2.0]), np.array([True, False]))
++        >>> drop.tolist(), downgrade
++        ([False, True], None)
++    """
++    labeled = visibility > 0
++    if not keep_out_of_image_keypoints():
++        return ~(labeled & inside), None
++    return ~labeled, labeled & ~inside & (visibility > 1)
++
++
+ def _warn_keypoint_hflip_disabled(
+     aug_name: str,
+     warn: Callable[..., None],
+diff --git a/src/rfdetr/datasets/_torchvision.py b/src/rfdetr/datasets/_torchvision.py
+index bbbb1a68..c37e4075 100644
+--- a/src/rfdetr/datasets/_torchvision.py
++++ b/src/rfdetr/datasets/_torchvision.py
+@@ -27,7 +27,11 @@ from torchvision import tv_tensors
+ from torchvision.transforms import InterpolationMode
+ from torchvision.transforms.v2 import functional
+ 
+-from rfdetr.datasets._aug_utils import IMAGE_LEVEL_TARGET_FIELDS, keypoint_flip_permutation
++from rfdetr.datasets._aug_utils import (
++    IMAGE_LEVEL_TARGET_FIELDS,
++    keypoint_flip_permutation,
++    out_of_image_keypoint_masks,
++)
+ 
+ # Fields skipped by the per-instance keep-mask filter. ``labels`` is deliberately NOT included:
+ # this torchvision path filters ``labels`` directly with the keep mask (see
+@@ -127,6 +131,8 @@ def _mark_invisible_keypoints(keypoints: torch.Tensor, height: int, width: int)
+ 
+     Keypoints use continuous coordinates, so both image edges are inside: ``0 <= x <= width`` and
+     ``0 <= y <= height``. A horizontal flip maps ``x = 0`` to ``x = width`` and keeps such a point visible.
++    With :func:`~rfdetr.datasets._aug_utils.keep_out_of_image_keypoints` enabled, labeled points outside the image
++    are kept and downgraded from visible (``v = 2``) to ``v = 1``.
+ 
+     Args:
+         keypoints: Keypoint tensor of shape ``(N, K, 3)``.
+@@ -138,18 +144,20 @@ def _mark_invisible_keypoints(keypoints: torch.Tensor, height: int, width: int)
+     """
+     if keypoints.numel() == 0:
+         return keypoints
+-    visible = keypoints[..., 2] > 0
+     inside = (
+         (keypoints[..., 0] >= 0)
+         & (keypoints[..., 0] <= width)
+         & (keypoints[..., 1] >= 0)
+         & (keypoints[..., 1] <= height)
+     )
+-    invalid = ~(visible & inside)
+-    if not invalid.any():
++    invalid, downgrade = out_of_image_keypoint_masks(keypoints[..., 2], inside)
++    has_downgrade = downgrade is not None and bool(downgrade.any())
++    if not invalid.any() and not has_downgrade:
+         return keypoints
+     keypoints = keypoints.clone()
+     keypoints[invalid] = 0.0
++    if has_downgrade:
++        keypoints[..., 2][downgrade] = 1.0
+     return keypoints
+ 
+ 
+diff --git a/src/rfdetr/datasets/kornia_transforms.py b/src/rfdetr/datasets/kornia_transforms.py
+index 66d2ff5c..ee6a22f7 100644
+--- a/src/rfdetr/datasets/kornia_transforms.py
++++ b/src/rfdetr/datasets/kornia_transforms.py
+@@ -50,7 +50,11 @@ import torch
+ from torch import Tensor
+ 
+ from rfdetr.config import AugmentationBackend
+-from rfdetr.datasets._aug_utils import filter_keypoint_hflip_augmentations, keypoint_flip_permutation
++from rfdetr.datasets._aug_utils import (
++    filter_keypoint_hflip_augmentations,
++    keypoint_flip_permutation,
++    out_of_image_keypoint_masks,
++)
+ from rfdetr.utilities.logger import get_logger
+ 
+ if TYPE_CHECKING:
+@@ -1571,7 +1575,9 @@ def _unpack_image_keypoints(
+     """Rebuild one image's ``[N, K, 3]`` keypoints after augmentation.
+ 
+     Visibility is decided once, from the final coordinates only: a joint is zeroed entirely (x, y and v) when it lies
+-    outside ``[0, W] x [0, H]`` or its visibility is ``<= 0``.
++    outside ``[0, W] x [0, H]`` or its visibility is ``<= 0``. With
++    :func:`~rfdetr.datasets._aug_utils.keep_out_of_image_keypoints` enabled, a labeled joint outside the image is kept
++    and downgraded from visible (``v = 2``) to ``v = 1``.
+ 
+     Args:
+         xy: Augmented joint coordinates ``[N, K, 2]`` of the kept instances.
+@@ -1586,7 +1592,10 @@ def _unpack_image_keypoints(
+     """
+     keypoints = torch.cat((xy, visibility.unsqueeze(-1)), dim=-1)
+     inside = (xy[..., 0] >= 0) & (xy[..., 0] <= image_width) & (xy[..., 1] >= 0) & (xy[..., 1] <= image_height)
+-    keypoints = keypoints.masked_fill((~inside | (visibility <= 0)).unsqueeze(-1), 0)
++    drop, downgrade = out_of_image_keypoint_masks(visibility, inside)
++    keypoints = keypoints.masked_fill(drop.unsqueeze(-1), 0)
++    if downgrade is not None:
++        keypoints[..., 2] = keypoints[..., 2].masked_fill(downgrade, 1)
+     if flip_permutation is not None:
+         keypoints = keypoints[:, flip_permutation]
+     return keypoints
+diff --git a/src/rfdetr/datasets/transforms.py b/src/rfdetr/datasets/transforms.py
+index 079953ff..7fdd5d37 100644
+--- a/src/rfdetr/datasets/transforms.py
++++ b/src/rfdetr/datasets/transforms.py
+@@ -40,6 +40,7 @@ from rfdetr.datasets._aug_utils import (
+     HORIZONTAL_FLIP_ALIAS_NAMES,
+     IMAGE_LEVEL_TARGET_FIELDS,
+     filter_keypoint_hflip_augmentations,
++    out_of_image_keypoint_masks,
+ )
+ from rfdetr.utilities.box_ops import box_xyxy_to_cxcywh
+ from rfdetr.utilities.logger import get_logger
+@@ -732,16 +733,11 @@ class AlbumentationsWrapper:
+             inst = np.array([kept_position_by_idx.get(int(ii), -1) for ii in inst_ids], dtype=np.intp)
+             ptid = np.array([int(p) for p in pt_ids], dtype=np.intp)
+             vis = np.asarray([float(v) for v in visible], dtype=np.float32)
+-            valid = (
+-                (inst >= 0)
+-                & (ptid >= 0)
+-                & (ptid < num_keypoints)
+-                & (vis > 0)
+-                & (xy[:, 0] >= 0)
+-                & (xy[:, 0] < width)
+-                & (xy[:, 1] >= 0)
+-                & (xy[:, 1] < height)
+-            )
++            inside = (xy[:, 0] >= 0) & (xy[:, 0] < width) & (xy[:, 1] >= 0) & (xy[:, 1] < height)
++            drop, downgrade = out_of_image_keypoint_masks(vis, inside)
++            if downgrade is not None:
++                vis[downgrade] = 1.0
++            valid = (inst >= 0) & (ptid >= 0) & (ptid < num_keypoints) & ~drop
+             valid_idx = np.where(valid)[0]
+             if len(valid_idx) > 0:
+                 keypoints_out[inst[valid_idx], ptid[valid_idx]] = np.column_stack([xy[valid_idx], vis[valid_idx]])
+diff --git a/src/rfdetr/training/module_data.py b/src/rfdetr/training/module_data.py
+index eefb3033..a0488c54 100644
+--- a/src/rfdetr/training/module_data.py
++++ b/src/rfdetr/training/module_data.py
+@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader
+ from rfdetr._namespace import _namespace_from_configs
+ from rfdetr.config import AugmentationBackend, ModelConfig, MultiScale, TrainConfig
+ from rfdetr.datasets import build_dataset
++from rfdetr.datasets._aug_utils import set_keep_out_of_image_keypoints
+ from rfdetr.datasets.aug_configs import AUG_CONFIG
+ from rfdetr.datasets.webdataset.index import WebDatasetSplitUnavailableError
+ from rfdetr.datasets.webdataset.load import WebDatasetDetection, build_webdataset_loader
+@@ -302,6 +303,8 @@ class RFDETRDataModule(LightningDataModule):
+         super().__init__()
+         self.model_config = model_config
+         self.train_config = train_config
++        # Set before any dataset or DataLoader worker exists so spawned workers inherit it.
++        set_keep_out_of_image_keypoints(train_config.keypoint_keep_out_of_image)
+ 
+         # Backbone divisibility requirement: inputs with windowed attention must
+         # have H and W divisible by patch_size * num_windows. The collate_fn
+diff --git a/tests/datasets/test_keypoint_out_of_image.py b/tests/datasets/test_keypoint_out_of_image.py
+new file mode 100644
+index 00000000..046209e4
+--- /dev/null
++++ b/tests/datasets/test_keypoint_out_of_image.py
+@@ -0,0 +1,145 @@
++# ------------------------------------------------------------------------
++# RF-DETR
++# Copyright (c) 2025 Roboflow. All Rights Reserved.
++# Licensed under the Apache License, Version 2.0 [see LICENSE for details]
++# ------------------------------------------------------------------------
++"""Tests for keeping keypoints that augmentation moves outside the image."""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++import numpy as np
++import pytest
++import torch
++
++from rfdetr.config import RFDETRSmallConfig, TrainConfig
++from rfdetr.datasets._aug_utils import (
++    KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV,
++    keep_out_of_image_keypoints,
++    set_keep_out_of_image_keypoints,
++)
++from rfdetr.datasets._torchvision import _mark_invisible_keypoints
++from rfdetr.datasets.kornia_transforms import _unpack_image_keypoints
++from rfdetr.datasets.transforms import AlbumentationsWrapper
++from rfdetr.training.module_data import RFDETRDataModule
++
++# One instance, four ground-polygon corners in a 100 x 80 image: inside visible, outside visible (x < 0),
++# outside occluded (y > H), inside unlabeled.
++_XY = [[10.0, 20.0], [-15.0, 30.0], [50.0, 95.0], [40.0, 40.0]]
++_VISIBILITY = [2.0, 2.0, 1.0, 0.0]
++_HEIGHT, _WIDTH = 80, 100
++
++
++def _keypoints() -> torch.Tensor:
++    return torch.cat([torch.tensor([_XY]), torch.tensor([_VISIBILITY]).unsqueeze(-1)], dim=-1)
++
++
++@pytest.fixture
++def keep_outside(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setenv(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, "1")
++
++
++@pytest.fixture
++def drop_outside(monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.delenv(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, raising=False)
++
++
++class TestPolicySwitch:
++    def test_disabled_by_default(self, drop_outside: None) -> None:
++        assert keep_out_of_image_keypoints() is False
++
++    def test_enable_sets_environment(self, drop_outside: None, monkeypatch: pytest.MonkeyPatch) -> None:
++        set_keep_out_of_image_keypoints(True)
++        assert keep_out_of_image_keypoints() is True
++        monkeypatch.delenv(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, raising=False)
++
++    def test_disable_clears_environment(self, keep_outside: None) -> None:
++        set_keep_out_of_image_keypoints(False)
++        assert keep_out_of_image_keypoints() is False
++
++
++class TestTorchvisionPath:
++    def test_default_zeroes_outside_points(self, drop_outside: None) -> None:
++        result = _mark_invisible_keypoints(_keypoints(), _HEIGHT, _WIDTH)
++        assert result[0, 1].tolist() == [0.0, 0.0, 0.0]
++
++    def test_keeps_outside_point_as_not_visible(self, keep_outside: None) -> None:
++        result = _mark_invisible_keypoints(_keypoints(), _HEIGHT, _WIDTH)
++        assert result[0, 1].tolist() == [-15.0, 30.0, 1.0]
++
++    def test_keeps_outside_occluded_point(self, keep_outside: None) -> None:
++        result = _mark_invisible_keypoints(_keypoints(), _HEIGHT, _WIDTH)
++        assert result[0, 2].tolist() == [50.0, 95.0, 1.0]
++
++    def test_inside_visible_point_unchanged(self, keep_outside: None) -> None:
++        result = _mark_invisible_keypoints(_keypoints(), _HEIGHT, _WIDTH)
++        assert result[0, 0].tolist() == [10.0, 20.0, 2.0]
++
++    def test_unlabeled_point_still_zeroed(self, keep_outside: None) -> None:
++        result = _mark_invisible_keypoints(_keypoints(), _HEIGHT, _WIDTH)
++        assert result[0, 3].tolist() == [0.0, 0.0, 0.0]
++
++    def test_input_not_mutated(self, keep_outside: None) -> None:
++        keypoints = _keypoints()
++        _mark_invisible_keypoints(keypoints, _HEIGHT, _WIDTH)
++        assert torch.equal(keypoints, _keypoints())
++
++
++class TestKorniaPath:
++    def test_default_zeroes_outside_points(self, drop_outside: None) -> None:
++        result = _unpack_image_keypoints(torch.tensor([_XY]), torch.tensor([_VISIBILITY]), _HEIGHT, _WIDTH, None)
++        assert result[0, 1].tolist() == [0.0, 0.0, 0.0]
++
++    def test_keeps_outside_point_as_not_visible(self, keep_outside: None) -> None:
++        result = _unpack_image_keypoints(torch.tensor([_XY]), torch.tensor([_VISIBILITY]), _HEIGHT, _WIDTH, None)
++        assert result[0, 1].tolist() == [-15.0, 30.0, 1.0]
++
++    def test_unlabeled_point_still_zeroed(self, keep_outside: None) -> None:
++        result = _unpack_image_keypoints(torch.tensor([_XY]), torch.tensor([_VISIBILITY]), _HEIGHT, _WIDTH, None)
++        assert result[0, 3].tolist() == [0.0, 0.0, 0.0]
++
++
++def _albumentations_output() -> dict[str, object]:
++    return {
++        "image": np.zeros((_HEIGHT, _WIDTH, 3), dtype=np.uint8),
++        "keypoints": [tuple(point) for point in _XY],
++        "keypoint_instance_ids": [0, 0, 0, 0],
++        "keypoint_point_ids": [0, 1, 2, 3],
++        "keypoint_visibility": list(_VISIBILITY),
++    }
++
++
++class TestAlbumentationsPath:
++    def test_default_zeroes_outside_points(self, drop_outside: None) -> None:
++        result = AlbumentationsWrapper._rebuild_keypoints_from_albu(_albumentations_output(), [0], _keypoints().numpy())
++        assert result[0, 1].tolist() == [0.0, 0.0, 0.0]
++
++    def test_keeps_outside_point_as_not_visible(self, keep_outside: None) -> None:
++        result = AlbumentationsWrapper._rebuild_keypoints_from_albu(_albumentations_output(), [0], _keypoints().numpy())
++        assert result[0, 1].tolist() == [-15.0, 30.0, 1.0]
++
++    def test_keeps_outside_occluded_point(self, keep_outside: None) -> None:
++        result = AlbumentationsWrapper._rebuild_keypoints_from_albu(_albumentations_output(), [0], _keypoints().numpy())
++        assert result[0, 2].tolist() == [50.0, 95.0, 1.0]
++
++    def test_unlabeled_point_still_zeroed(self, keep_outside: None) -> None:
++        result = AlbumentationsWrapper._rebuild_keypoints_from_albu(_albumentations_output(), [0], _keypoints().numpy())
++        assert result[0, 3].tolist() == [0.0, 0.0, 0.0]
++
++
++class TestDataModuleWiring:
++    @pytest.mark.parametrize("enabled", [True, False])
++    def test_datamodule_applies_train_config(
++        self, enabled: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ) -> None:
++        monkeypatch.delenv(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, raising=False)
++        train_config = TrainConfig(
++            dataset_dir=str(tmp_path),
++            output_dir=str(tmp_path / "out"),
++            tensorboard=False,
++            keypoint_keep_out_of_image=enabled,
++        )
++        RFDETRDataModule(RFDETRSmallConfig(pretrain_weights=None), train_config)
++        assert keep_out_of_image_keypoints() is enabled
++        monkeypatch.delenv(KEEP_OUT_OF_IMAGE_KEYPOINTS_ENV, raising=False)
+-- 
+2.38.1.windows.1
+

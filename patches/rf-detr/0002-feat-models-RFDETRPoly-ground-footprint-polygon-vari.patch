@@ -1,0 +1,261 @@
+From 70de022b4f5cefb64d30984f093db1caf898e059 Mon Sep 17 00:00:00 2001
+From: andonic <acortes@vicomtech.org>
+Date: Thu, 29 Oct 2026 19:45:24 +0100
+Subject: [PATCH 2/3] feat(models): RFDETRPoly ground-footprint polygon variant
+
+Add RFDETRPoly (RFDETRPolyConfig + PolyTrainConfig): the keypoint preview
+architecture and weights with 4 ordered keypoints per object, the corners
+of its footprint on the ground (front_left, front_right, rear_right,
+rear_left in the object's own frame).
+
+- RFDETRPolyConfig marks its [4] keypoint schema as explicitly set, so
+  loading the 17-keypoint preview checkpoint resizes the head back to 4
+  keypoints instead of adopting the checkpoint schema.
+- PolyTrainConfig enables keypoint_keep_out_of_image, fixes flip pairs to
+  [0, 1, 2, 3] and sets one OKS sigma (0.05) per corner.
+- Registered in rfdetr.__all__ and the checkpoint model-name map so
+  from_checkpoint reloads trained polygon models as RFDETRPoly.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/rfdetr/__init__.py            |  2 +
+ src/rfdetr/config.py              | 43 +++++++++++++++++++
+ src/rfdetr/detr.py                |  1 +
+ src/rfdetr/variants.py            | 20 +++++++++
+ tests/models/test_poly_variant.py | 70 +++++++++++++++++++++++++++++++
+ 5 files changed, 136 insertions(+)
+ create mode 100644 tests/models/test_poly_variant.py
+
+diff --git a/src/rfdetr/__init__.py b/src/rfdetr/__init__.py
+index 4410b079..aef4bc5d 100644
+--- a/src/rfdetr/__init__.py
++++ b/src/rfdetr/__init__.py
+@@ -51,6 +51,7 @@ from rfdetr.variants import (
+     RFDETRLargeDeprecated,  # DEPRECATED # noqa: F401
+     RFDETRMedium,
+     RFDETRNano,
++    RFDETRPoly,
+     RFDETRSeg2XLarge,
+     RFDETRSegLarge,
+     RFDETRSegMedium,
+@@ -66,6 +67,7 @@ __all__ = [
+     "RFDETRInference",
+     "from_checkpoint",
+     "RFDETRKeypointPreview",
++    "RFDETRPoly",
+     "RFDETRNano",
+     "RFDETRSmall",
+     "RFDETRMedium",
+diff --git a/src/rfdetr/config.py b/src/rfdetr/config.py
+index 25bdd8ec..1f279c36 100644
+--- a/src/rfdetr/config.py
++++ b/src/rfdetr/config.py
+@@ -56,9 +56,11 @@ __all__ = [
+     "RFDETRSegXLargeConfig",
+     "RFDETRSeg2XLargeConfig",
+     "RFDETRKeypointPreviewConfig",
++    "RFDETRPolyConfig",
+     "TrainConfig",
+     "SegmentationTrainConfig",
+     "KeypointTrainConfig",
++    "PolyTrainConfig",
+ ]
+ 
+ #: Legacy augmentation-backend string aliases, mapped to their current form.
+@@ -1221,6 +1223,29 @@ class RFDETRKeypointPreviewConfig(RFDETRBaseConfig):
+     num_classes: int = 90
+ 
+ 
++class RFDETRPolyConfig(RFDETRKeypointPreviewConfig):
++    """Configuration for the ground-footprint polygon model.
++
++    Each object carries 4 ordered keypoints, the corners of its footprint on the ground: ``front_left``,
++    ``front_right``, ``rear_right``, ``rear_left`` in the object's own frame. The architecture and starting weights
++    are those of the keypoint preview model; loading resizes its 17-keypoint head to this schema, and training aligns
++    the schema with the dataset's keypoint metadata.
++    """
++
++    num_keypoints_per_class: list[int] = [4]
++
++    @model_validator(mode="after")
++    def _pin_keypoint_schema(self) -> "RFDETRPolyConfig":
++        """Treat the 4-corner schema as explicitly set.
++
++        Weight loading adopts the checkpoint's keypoint schema unless the field was set explicitly, which would turn
++        a fresh polygon model into the preview's 17-keypoint person model. Marking it set makes the loader resize the
++        head back to this schema after loading.
++        """
++        self.model_fields_set.add("num_keypoints_per_class")
++        return self
++
++
+ class TrainConfig(BaseConfig):
+     """Training hyperparameters and auto-batching configuration.
+ 
+@@ -1936,6 +1961,24 @@ class KeypointTrainConfig(TrainConfig):
+     skip_best_epochs: int = Field(default=10, ge=0)
+ 
+ 
++class PolyTrainConfig(KeypointTrainConfig):
++    """Training configuration for the ground-footprint polygon model (:class:`RFDETRPolyConfig`).
++
++    Attributes:
++        keypoint_keep_out_of_image: Enabled, so footprint corners of objects truncated by the image border keep
++            supervising their location after augmentation.
++        keypoint_flip_pairs: ``[0, 1, 2, 3]`` swaps ``front_left`` with ``front_right`` and ``rear_right`` with
++            ``rear_left`` on horizontal flip, whatever the dataset names the corners.
++        keypoint_oks_sigmas: One OKS sigma per corner. ``0.05`` is the uniform value RF-DETR already uses for custom
++            keypoint schemas; set it explicitly to silence the fallback warning until it is calibrated from
++            annotation consistency.
++    """
++
++    keypoint_keep_out_of_image: bool = True
++    keypoint_flip_pairs: list[int] = Field(default_factory=lambda: [0, 1, 2, 3])
++    keypoint_oks_sigmas: list[float] | None = Field(default_factory=lambda: [0.05] * 4)
++
++
+ def _resolve_amp_dtype(
+     model_config: ModelConfig,
+     train_config: TrainConfig,
+diff --git a/src/rfdetr/detr.py b/src/rfdetr/detr.py
+index 72985ac6..a62f4c61 100644
+--- a/src/rfdetr/detr.py
++++ b/src/rfdetr/detr.py
+@@ -188,6 +188,7 @@ _VARIANT_EXPORTS = (
+     "RFDETRLargeDeprecated",
+     "RFDETRMedium",
+     "RFDETRNano",
++    "RFDETRPoly",
+     "RFDETRSeg",
+     "RFDETRSeg2XLarge",
+     "RFDETRSegLarge",
+diff --git a/src/rfdetr/variants.py b/src/rfdetr/variants.py
+index d70d3869..e0805ad4 100644
+--- a/src/rfdetr/variants.py
++++ b/src/rfdetr/variants.py
+@@ -15,6 +15,7 @@ from __future__ import annotations
+ __all__ = [
+     "RFDETRBase",
+     "RFDETRKeypointPreview",
++    "RFDETRPoly",
+     "RFDETRNano",
+     "RFDETRSmall",
+     "RFDETRMedium",
+@@ -37,12 +38,14 @@ from deprecate import deprecated_class
+ from rfdetr.config import (
+     KeypointTrainConfig,
+     ModelConfig,
++    PolyTrainConfig,
+     RFDETRBaseConfig,
+     RFDETRKeypointPreviewConfig,
+     RFDETRLargeConfig,
+     RFDETRLargeDeprecatedConfig,
+     RFDETRMediumConfig,
+     RFDETRNanoConfig,
++    RFDETRPolyConfig,
+     RFDETRSeg2XLargeConfig,
+     RFDETRSegLargeConfig,
+     RFDETRSegMediumConfig,
+@@ -96,6 +99,23 @@ class RFDETRKeypointPreview(RFDETR):
+     _train_config_class = KeypointTrainConfig
+ 
+ 
++class RFDETRPoly(RFDETR):
++    """Train or run inference with the ground-footprint polygon model.
++
++    Besides the box, every object gets 4 ordered keypoints: the corners of its footprint on the ground
++    (``front_left``, ``front_right``, ``rear_right``, ``rear_left`` in the object's own frame). Built on the keypoint
++    preview architecture and weights; see :class:`~rfdetr.config.RFDETRPolyConfig` and
++    :class:`~rfdetr.config.PolyTrainConfig`.
++
++    Training accepts custom square integer ``resolution`` values. The value must be divisible by ``patch_size *
++    num_windows``.
++    """
++
++    size = "rfdetr-poly"
++    _model_config_class = RFDETRPolyConfig
++    _train_config_class = PolyTrainConfig
++
++
+ class RFDETRSmall(RFDETR):
+     """Train an RF-DETR Small model.
+ 
+diff --git a/tests/models/test_poly_variant.py b/tests/models/test_poly_variant.py
+new file mode 100644
+index 00000000..5ae88127
+--- /dev/null
++++ b/tests/models/test_poly_variant.py
+@@ -0,0 +1,70 @@
++# ------------------------------------------------------------------------
++# RF-DETR
++# Copyright (c) 2025 Roboflow. All Rights Reserved.
++# Licensed under the Apache License, Version 2.0 [see LICENSE for details]
++# ------------------------------------------------------------------------
++"""Tests for the ground-footprint polygon variant (4 ordered keypoints per object)."""
++
++from pathlib import Path
++
++import pytest
++
++from rfdetr.config import (
++    KeypointTrainConfig,
++    PolyTrainConfig,
++    RFDETRKeypointPreviewConfig,
++    RFDETRPolyConfig,
++)
++
++
++class TestPolyModelConfig:
++    def test_four_keypoints_per_class(self) -> None:
++        assert RFDETRPolyConfig().num_keypoints_per_class == [4]
++
++    def test_schema_counts_as_explicit(self) -> None:
++        # Otherwise loading the 17-keypoint preview weights adopts the checkpoint schema.
++        assert "num_keypoints_per_class" in RFDETRPolyConfig().model_fields_set
++
++    def test_starts_from_keypoint_preview_weights(self) -> None:
++        assert RFDETRPolyConfig().pretrain_weights == RFDETRKeypointPreviewConfig().pretrain_weights
++
++    def test_keeps_keypoint_preview_architecture(self) -> None:
++        architecture = RFDETRKeypointPreviewConfig().model_dump(exclude={"num_keypoints_per_class"})
++        assert RFDETRPolyConfig().model_dump(exclude={"num_keypoints_per_class"}) == architecture
++
++
++class TestPolyTrainConfig:
++    def test_extends_keypoint_train_config(self) -> None:
++        assert issubclass(PolyTrainConfig, KeypointTrainConfig)
++
++    def test_keeps_out_of_image_corners(self, tmp_path: Path) -> None:
++        assert PolyTrainConfig(dataset_dir=str(tmp_path)).keypoint_keep_out_of_image is True
++
++    def test_flip_swaps_left_and_right_corners(self, tmp_path: Path) -> None:
++        # front_left <-> front_right, rear_right <-> rear_left
++        assert PolyTrainConfig(dataset_dir=str(tmp_path)).keypoint_flip_pairs == [0, 1, 2, 3]
++
++    def test_one_oks_sigma_per_corner(self, tmp_path: Path) -> None:
++        assert PolyTrainConfig(dataset_dir=str(tmp_path)).keypoint_oks_sigmas == pytest.approx([0.05] * 4)
++
++    def test_defaults_are_not_shared_between_instances(self, tmp_path: Path) -> None:
++        first = PolyTrainConfig(dataset_dir=str(tmp_path))
++        first.keypoint_flip_pairs.append(99)
++        assert PolyTrainConfig(dataset_dir=str(tmp_path)).keypoint_flip_pairs == [0, 1, 2, 3]
++
++
++class TestPolyVariant:
++    def test_top_level_import(self) -> None:
++        from rfdetr import RFDETRPoly
++
++        assert RFDETRPoly.size == "rfdetr-poly"
++
++    def test_config_classes(self) -> None:
++        from rfdetr import RFDETRPoly
++
++        assert (RFDETRPoly._model_config_class, RFDETRPoly._train_config_class) == (RFDETRPolyConfig, PolyTrainConfig)
++
++    def test_checkpoint_model_name_resolves(self) -> None:
++        from rfdetr.detr import _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
++
++        assert "RFDETRPoly" in _CHECKPOINT_MODEL_NAME_CLASS_SYMBOLS
+-- 
+2.38.1.windows.1
+

@@ -1,0 +1,23 @@
+# models/
+
+Exported models live here. They are **not versioned** (they are 40–160 MB each); get them from the
+[GitHub releases](https://github.com/AndoniC/STAMP/releases) or export your own with `tools/export_poly.py` and
+`tools/export_yolox_poly.py` (see [INSTALL.md](../INSTALL.md#4-export-a-trained-model)).
+
+Naming: `<model>_<subtype>_<precision>_<input>.<ext>`
+
+| File | Model | Runtime |
+|---|---|---|
+| `rfdetr_poly_fp32_576.onnx`, `rfdetr_poly_int8_576.onnx` | RFDETRPoly (7 classes), 576 px | ONNX Runtime |
+| `rfdetr_poly_fp32_576.trt`, `rfdetr_poly_fp16_576.trt`, `rfdetr_poly_int8_576.trt` | RFDETRPoly, 576 px | TensorRT |
+| `rfdetr_poly_fp32_768.onnx`, `rfdetr_poly_fp32_768.trt`, `rfdetr_poly_fp16_768.trt` | RFDETRPoly trained at 576, exported at 768 (more accurate) | ONNX Runtime / TensorRT |
+| `rfdetr_nano_fp32_384.onnx`, `rfdetr_nano_fp16_384.onnx` | RFDETRPolyNano, 384 px | ONNX Runtime |
+| `rfdetr_nano_fp32_512.onnx`, `rfdetr_nano_fp32_576.onnx` | RFDETRPolyNano trained at 384, exported at 512 / 576 | ONNX Runtime |
+| `yolox_s_fp32_576x1024.onnx` | YOLOX-Poly-S, 576×1024 | ONNX Runtime (CPU or GPU) |
+
+Files that must travel with a model:
+- `<name>.trt` needs `<name>.trt.rfdetr.json` (classes, outputs; read by `RFDETRInference`) and `<name>.json` (build precision).
+- `yolox_*.onnx` needs its `.json`.
+- RF-DETR ONNX files carry their metadata inside.
+
+A `.trt` engine only runs on the GPU model and TensorRT version it was built with: export it again on each machine.

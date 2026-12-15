@@ -1,0 +1,23 @@
+# Docker image (Linux) dependencies.
+# torch / torchvision are installed separately in the Dockerfile from the CUDA 12.8 index.
+
+# rfdetr from PyPI only caches its dependencies in a layer: the Dockerfile then installs the patched rf-detr
+# (RFDETRPoly) on top of it.
+rfdetr[plus,train,onnx]==1.11.1
+# Tested versions. pyarrow>=23 (via vernier, RF-DETR's default COCO eval backend) requires NumPy 2.
+numpy==1.26.4
+pyarrow<23
+pillow
+opencv-python-headless
+pycocotools
+pyyaml
+tqdm
+# TensorRT 10.4 keeps support for Tesla V100 (SM 7.0).
+tensorrt-cu12==10.4.0
+# Builds the RF-DETR TensorRT engines (tools/export_poly.py).
+polygraphy==0.53.6
+# onnxruntime-gpu: requirements/onnxruntime-gpu.txt, installed at the end of the Dockerfile instead of the CPU build.
+onnxconverter-common
+# YOLOX dependencies (YOLOX is installed separately in the Dockerfile with --no-deps).
+loguru
+tabulate

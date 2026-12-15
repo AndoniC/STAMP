@@ -1,0 +1,34 @@
+# Windows portable environment (stamp_python), installed by env/windows/create_package.bat.
+# torch comes from the CUDA 12.8 index; TensorRT from the NVIDIA index.
+--extra-index-url https://download.pytorch.org/whl/cu128
+--extra-index-url https://pypi.nvidia.com
+--only-binary tensorrt-cu12-libs,tensorrt-cu12-bindings
+
+# https://pytorch.org/get-started/previous-versions
+torch==2.9.1+cu128
+torchvision==0.24.1+cu128
+
+# rfdetr from PyPI only pulls in its dependencies: create_package.bat (step 6.6) then installs the patched
+# rf-detr from third_party/rf-detr (RFDETRPoly) in editable mode.
+rfdetr[plus,train,onnx]==1.11.1
+# Tested versions. pyarrow>=23 (via vernier, RF-DETR's default COCO eval backend) requires NumPy 2.
+numpy==1.26.4
+pyarrow<23
+opencv-python==4.11.0.86
+# CPU build pulled in by rfdetr[onnx]; create_package.bat replaces it with onnxruntime-gpu
+# (requirements/onnxruntime-gpu.txt) so ONNX also runs on CUDA (both cannot coexist).
+onnxruntime==1.24.3
+onnxconverter-common
+# TensorRT engine export/inference of RF-DETR (tools/export_poly.py); polygraphy builds the engines.
+tensorrt-cu12==10.13.3.9; sys_platform == 'win32'
+polygraphy==0.53.6
+nvidia-cuda-runtime-cu12==12.8.90; sys_platform == 'win32'
+
+# torch.compile backend (https://github.com/woct0rdho/triton-windows on Windows).
+triton; sys_platform == 'linux'
+triton-windows>=3.5,<3.6; sys_platform == 'win32'
+
+# YOLOX dependencies (YOLOX itself is installed with --no-deps by create_package.bat).
+loguru
+tabulate
+pycocotools

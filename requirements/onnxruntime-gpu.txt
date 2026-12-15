@@ -1,0 +1,5 @@
+# ONNX Runtime with CUDA (CUDA 12 + cuDNN 9, the DLLs/so come with torch 2.9.1+cu128).
+# Installed with --no-deps AFTER removing the CPU "onnxruntime" (both provide the same onnxruntime/ package):
+#   create_package.bat (step 6.6) on Windows, docker/Dockerfile on Linux.
+# 1.24.4 is the closest GPU build to the CPU onnxruntime 1.24.3 pinned in requirements/windows.txt.
+onnxruntime-gpu==1.24.4

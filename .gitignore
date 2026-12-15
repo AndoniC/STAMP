@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+
+# Environments created by env/windows/create_package.bat and its downloads
+stamp_python/
+*_python/
+.pip_work/
+gstreamer/
+python-*.zip
+get-pip.py
+gstreamer-*.exe
+cmake-*.msi
+*.whl
+
+# Patched rf-detr (scripts/setup_rfdetr.*) and other third-party checkouts
+third_party/
+
+# Data, trainings, models and outputs (large; see models/README.md and INSTALL.md)
+data/
+runs/
+media/
+models/*
+!models/README.md
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.trt
+*.engine
+*.mp4
+*.mkv
+*.log
+
+# LaTeX build files (paper/)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.pdf
+paper/*.synctex.gz
+paper/*.toc
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

@@ -1,0 +1,1002 @@
+% !TEX program = pdflatex
+% !TEX encoding = UTF-8 Unicode
+%
+% Paper: calibration-free ground-footprint polygons for roadside cameras.
+% References are in references.bib (BibTeX, style ieeetr). In TeXworks run:
+%   pdfLaTeX -> BibTeX -> pdfLaTeX -> pdfLaTeX
+% (or the single tool "pdfLaTeX+MakeIndex+BibTeX"). Tectonic does it in one go.
+% Figures are read from ./figures/; if missing, a framed placeholder is drawn.
+%
+% \pending{...} marks values that are not final (shown in red). The
+% RFDETRPoly-Nano results were filled in on 2026-12-15 from
+% roadside3d/runs/dair_nano_384 (post/evaltest_*.txt).
+
+\documentclass[10pt,a4paper,twocolumn]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2cm,columnsep=0.7cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+% ORCID icon linked to the profile. If orcidlink.sty is not installed, fall
+% back to a plain text link so the document still compiles.
+\IfFileExists{orcidlink.sty}{\usepackage{orcidlink}}{%
+  \newcommand{\orcidlink}[1]{\href{https://orcid.org/#1}{\textsuperscript{\tiny ORCID}}}}
+
+\captionsetup{font=small,labelfont=bf}
+
+% Placeholder marker for numbers that are not final yet
+\newcommand{\pending}[1]{\textcolor{red}{#1}}
+% Figure that degrades gracefully if the image file is missing
+\newcommand{\safeimage}[2]{%
+  \IfFileExists{#2}{\includegraphics[width=#1]{#2}}{%
+    \fbox{\parbox[c][0.5\linewidth][c]{#1}{\centering\small missing: \texttt{\detokenize{#2}}}}}}
+
+\title{\textbf{Calibration-free Ground-Footprint Polygons for Roadside Cameras\\
+with Keypoint Detection Transformers and a Lightweight Convolutional Alternative}}
+% Two authors, one shared affiliation: names on one line, affiliation centred below.
+\author{Andoni Cortés Vidal\,\orcidlink{0000-0002-7158-0175} \qquad Javier Barandiarán Martirena\,\orcidlink{0000-0002-8135-0410}\\[4pt]
+\small Vicomtech Foundation, BRTA, Donostia-San Sebastián, Spain\\
+\small\texttt{\{*acortes, jbarandiaran\}@vicomtech.org}\\
+\small\url{https://www.vicomtech.org}}
+\date{Draft --- \today}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Many roadside applications (counting per lane, occupancy of parking
+spaces, near-miss analysis, speed estimation) need to know \emph{where an
+object touches the ground}, not only where it appears in the image.
+Axis-aligned boxes do not give this information, and monocular 3D
+detectors require camera calibration and 3D annotation. We formulate the
+ground footprint of every person and vehicle as an \emph{ordered
+quadrilateral} of four image-plane keypoints (front-left, front-right,
+rear-right, rear-left), predicted jointly with the box by a single network
+and without calibration. We implement it on top of the keypoint variant of
+RF-DETR, reusing its group-pose decoder and its Cholesky-parameterised
+Gaussian keypoint loss, and fix a data-augmentation behaviour that silently
+discards supervision for corners outside the image. We build a 7-class
+training set from the 3D cuboids of DAIR-V2X-I by projecting their base
+faces, and compare the transformer against a YOLOX-S model extended with a
+polygon branch. On 28\,901 test objects both models reach a median corner
+error of 3.86\,px on $1920\times1080$ images and an OKS of 0.74, while
+YOLOX-S obtains better boxes (AP 0.693 vs.\ 0.657) and its network runs
+about 10$\times$ faster on a CPU. We also release size variants (Nano to
+Large) of the polygon transformer, whose Nano version approaches the CPU
+latency of YOLOX-S but not its accuracy, and an FP16 ONNX export that
+keeps the deformable attention sampling in FP32, which is 26\% faster on
+GPU with sub-pixel differences.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+
+Fixed cameras mounted on poles are the most common sensor for traffic
+monitoring. Their downstream tasks reason on the road plane: which lane a
+vehicle occupies, whether a parking space is free, the distance between a
+pedestrian and a turning car. A 2D bounding box is a poor proxy for that
+contact region: for a vehicle seen from an elevated viewpoint, the bottom
+edge of the box mixes the bumper, the wheels and the roof of the next car,
+and when the object is occluded the box only covers its visible part.
+
+Monocular 3D detection~\cite{rtm3d,bevheight,monogae} solves the problem
+in metric space, but it needs intrinsic and extrinsic calibration at
+training and deployment time and 3D labels, which are expensive to
+produce for every new installation. Vanishing-point
+methods~\cite{kocur} relax the need for full calibration but are
+restricted to vehicles on straight roads.
+
+We study a simpler output: the \emph{ground footprint polygon}, i.e., the
+projection in the image of the rectangle that an object occupies on the
+ground, given as four ordered corners. It can be annotated directly on
+the image, it is defined for persons and vehicles alike, and if a
+homography of the ground plane is available it maps to metric positions
+and headings (Section~\ref{sec:homography}); if not, it is still
+directly usable in image space (lane polygons, parking-space masks).
+Our contributions are:
+\begin{itemize}\setlength\itemsep{1pt}
+  \item A formulation of the footprint as four keypoints with a fixed,
+        object-centric order and per-corner visibility, compatible with
+        standard COCO keypoint tooling and evaluation.
+  \item \textsc{RFDETRPoly}, a footprint detector built on the keypoint
+        variant of RF-DETR~\cite{rfdetr} without new layers or loss terms,
+        plus a fix that keeps corners outside the image as supervision,
+        and size variants (Nano, Small, Medium, Large).
+  \item An analysis of how a single-camera ground homography turns the
+        footprint into a metric bird's-eye-view state (position, heading,
+        size and uncertainty), and why the box cannot.
+  \item A conversion of DAIR-V2X-I~\cite{dairv2x} cuboids to 7-class
+        footprint annotations (147\,784 objects).
+  \item YOLOX-Poly, a convolutional baseline that adds a polygon branch to
+        YOLOX-S~\cite{yolox}, and a deployment study on GPU and CPU,
+        including FP16/INT8 ONNX and TensorRT.
+\end{itemize}
+
+% =====================================================================
+\section{Related work}
+
+\paragraph{Footprints and ground contact.}
+Kim, Jung and Suhr~\cite{kim2023bfq} represent the bottom-face
+quadrilateral of vehicles in surveillance images and compare
+corner-based, pose-based and line-based parameterisations. Kim et
+al.~\cite{kim2025} predict ground-contact keypoints for edge cameras.
+Closest to our setting, Gawroński and Czajewski~\cite{gawronski2026} detect
+vehicles with a YOLO detector and regress the four base corners with a
+ResNet-34 on each crop, trained on CARLA and DAIR-V2X, reporting a median
+error of 4.3\,px. These works handle vehicles only, use two stages or do
+not distinguish the front from the rear, and we did not find public code.
+
+\paragraph{Monocular 3D detection.}
+RTM3D~\cite{rtm3d} predicts the eight projected cuboid corners as
+keypoints; roadside methods such as BEVHeight~\cite{bevheight} and
+MonoGAE~\cite{monogae} exploit the fixed camera height. All of them need
+calibration and 3D labels. Roadside datasets with cuboids,
+DAIR-V2X-I~\cite{dairv2x} and Rope3D~\cite{rope3d}, are however a
+valuable source of footprints once their bases are projected.
+
+\paragraph{Keypoint detectors.}
+DETR-style detectors~\cite{detr,deformdetr} were extended to multi-person
+pose by GroupPose~\cite{grouppose}, which attaches keypoint tokens to every
+object query. RF-DETR~\cite{rfdetr} combines a DINOv2~\cite{dinov2}
+backbone with an LW-DETR~\cite{lwdetr} style decoder and offers a keypoint
+preview model. On the convolutional side, YOLO-Pose~\cite{yolopose}
+regresses keypoints per anchor and optimises an OKS loss directly.
+
+% =====================================================================
+\section{Footprint representation}
+\label{sec:repr}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.85,>=stealth]
+  % ground rectangle of a car seen in perspective
+  \fill[red!12] (0,0) -- (3.2,0.35) -- (2.6,1.75) -- (-0.3,1.45) -- cycle;
+  \draw[red!70!black,thick] (0,0) -- (3.2,0.35) -- (2.6,1.75) -- (-0.3,1.45) -- cycle;
+  \draw[red!70!black,line width=2.2pt] (2.6,1.75) -- (-0.3,1.45); % front edge
+  \foreach \p/\n/\a in {(-0.3,1.45)/0: FL/left, (2.6,1.75)/1: FR/right,
+                        (3.2,0.35)/2: RR/right, (0,0)/3: RL/left}
+     {\fill \p circle (2pt); \node[\a,font=\footnotesize] at \p {\n};}
+  \draw[->,thick,blue!70!black] (1.45,0.9) -- (1.25,2.35)
+       node[above,font=\footnotesize] {heading};
+  \node[font=\footnotesize,align=center] at (1.4,-0.55)
+       {front = direction of travel / torso;\ left = object's left};
+\end{tikzpicture}
+\caption{Footprint of a vehicle driving away from the camera. Corners are
+ordered from the object's own frame; the thick edge is the front. The
+order encodes the heading on the ground.}
+\label{fig:order}
+\end{figure}
+
+Each object is described by a box $b=(c_x,c_y,w,h)$ that covers its
+\emph{visible} extent and by four corners
+$\{(x_i,y_i,v_i)\}_{i=0}^{3}$ of its ground rectangle in the order
+front-left, front-right, rear-right, rear-left (Fig.~\ref{fig:order}).
+\emph{Left} and \emph{right} refer to the object, not to the image, so the
+polygon also encodes the heading. For a vehicle the rectangle spans from
+bumper to bumper; for a person it is a small rectangle under the feet,
+as wide as the shoulders, whose front is where the torso faces.
+
+The visibility flag follows COCO: $v=2$ for a visible corner, $v=1$ for an
+occluded or estimated corner (always annotated), and $v=0$ only when the
+position cannot be inferred. Corners outside the image keep their
+coordinates, which may be negative or larger than the image size, with
+$v=1$. Horizontal flipping swaps the corners as
+$(0,1,2,3)\mapsto(1,0,3,2)$.
+
+This choice reuses the whole keypoint ecosystem (matcher, losses,
+augmentation, COCO OKS evaluation, export) instead of a new 8-value
+regression head. Its cost is a heavier decoder; we only would revisit it if
+inference speed demanded it.
+
+% =====================================================================
+\section{Ground-plane homography}
+\label{sec:homography}
+
+The footprint is predicted in image coordinates and the network never
+sees the camera parameters. This section shows how a single fixed camera
+turns it into metric quantities on the road, and why the footprint is a
+better input for that step than the box.
+
+\subsection{Single-camera ground homography}
+
+Let the road be locally the plane $Z=0$ of a world frame. A pinhole camera
+with intrinsics $K$ and pose $[R\,|\,\mathbf{t}]$ maps a point of that
+plane $\mathbf{X}=(X,Y,0)$ to the pixel $\mathbf{x}=(x,y)$ as
+\begin{equation}
+  \tilde{\mathbf{x}} \simeq K\,[\mathbf{r}_1\;\mathbf{r}_2\;\mathbf{r}_3\;\mathbf{t}]
+  \begin{pmatrix}X\\Y\\0\\1\end{pmatrix}
+  = \underbrace{K\,[\mathbf{r}_1\;\mathbf{r}_2\;\mathbf{t}]}_{H}
+  \begin{pmatrix}X\\Y\\1\end{pmatrix},
+\end{equation}
+where $\tilde{\cdot}$ denotes homogeneous coordinates and $\simeq$
+equality up to scale. The third column of $R$ disappears, so the mapping
+between the image and the ground plane is a $3\times3$ homography $H$
+with 8 degrees of freedom, and its inverse $G=H^{-1}$ takes any image
+point \emph{known to lie on the ground} to metric coordinates:
+\begin{equation}
+  \tilde{\mathbf{X}} \simeq G\,\tilde{\mathbf{x}}, \qquad
+  (X,Y) = \Bigl(\tfrac{\tilde X_1}{\tilde X_3},\,
+                \tfrac{\tilde X_2}{\tilde X_3}\Bigr).
+  \label{eq:g}
+\end{equation}
+
+$H$ can be obtained in two complementary ways: empirically, from points
+of the ground, or theoretically, from the height and orientation of the
+camera. In both cases lens distortion must be removed from the image
+points first.
+
+\paragraph{From four ground points.}
+Each correspondence between a ground point $(X,Y)$ and its pixel $(x,y)$
+gives two linear equations in the nine entries
+$\mathbf{h}=(h_{11},h_{12},\dots,h_{33})^\top$ of $H$:
+\begin{equation}
+  \setlength\arraycolsep{2pt}
+  \begin{pmatrix}
+    X & Y & 1 & 0 & 0 & 0 & -xX & -xY & -x\\
+    0 & 0 & 0 & X & Y & 1 & -yX & -yY & -y
+  \end{pmatrix}\mathbf{h} = \mathbf{0}.
+\end{equation}
+Stacking $n$ correspondences gives $A\mathbf{h}=\mathbf{0}$ with
+$A\in\mathbb{R}^{2n\times9}$. Since $H$ is defined up to scale (8 degrees
+of freedom), \emph{four} points in general position, no three of them
+collinear, determine it exactly; with more points $\mathbf{h}$ is the
+right singular vector of $A$ with the smallest singular value, i.e., the
+least-squares solution of the direct linear transform (DLT), computed on
+normalised coordinates for numerical conditioning and with RANSAC if
+some points may be wrong. Suitable points are abundant in traffic scenes:
+lane markings of standard length and width, the corners of parking spaces
+and pedestrian crossings, or a few points measured on site or read from an
+orthophoto. The method needs neither the intrinsics nor the pose, which
+are absorbed into $H$, but the points should be spread over the area of
+interest, since accuracy degrades outside their convex hull.
+
+\paragraph{From the camera height and pose.}
+Alternatively, $H$ can be built from a model of the installation: the
+intrinsics $K$ (focal length $f$ and principal point $(c_x,c_y)$), the
+height $h$ of the camera above the road and its orientation, given by the
+tilt $\varphi$ (angle of the optical axis below the horizon), the roll
+$\rho$ (rotation about the optical axis) and the yaw $\psi$ (heading of
+the camera on the ground). We place the world origin on the ground below
+the camera, with $Z$ up and $Y$ along the direction the camera faces, and
+use the usual camera axes ($x$ right, $y$ down, $z$ forward). The rotation
+from world to camera and the translation are
+\begin{gather}
+  R = R_\rho\,R_\varphi\,R_Z(-\psi), \qquad
+  \mathbf{t} = -R\,(0,0,h)^\top, \\
+  R_\varphi = \begin{pmatrix}
+     1 & 0 & 0\\
+     0 & -\sin\varphi & -\cos\varphi\\
+     0 & \cos\varphi & -\sin\varphi
+  \end{pmatrix}, \nonumber\\
+  R_\rho = \begin{pmatrix}
+     \cos\rho & \sin\rho & 0\\
+     -\sin\rho & \cos\rho & 0\\
+     0 & 0 & 1
+  \end{pmatrix}, \nonumber
+\end{gather}
+where $R_Z(-\psi)$ is a rotation about the vertical axis and $R_\varphi$
+already includes the change from world to camera axes ($\varphi=0$ looks
+at the horizon, $\varphi>0$ downwards). Then
+$H=K[\mathbf{r}_1\,\mathbf{r}_2\,\mathbf{t}]$ as in the previous
+equation. For zero roll and yaw it takes the simple form
+\begin{equation}
+  H = K\begin{pmatrix}
+     1 & 0 & 0\\
+     0 & -\sin\varphi & h\cos\varphi\\
+     0 & \cos\varphi & h\sin\varphi
+  \end{pmatrix},
+\end{equation}
+and the distance along the ground of a point imaged at a vertical offset
+$v=y-c_y$ from the principal point is
+\begin{equation}
+  Y = \frac{h}{\tan\bigl(\varphi + \arctan(v/f)\bigr)}.
+  \label{eq:range}
+\end{equation}
+This expression makes the geometry explicit. An error in $h$ scales all
+distances proportionally. The sensitivity $\partial Y/\partial v$, and
+therefore the metric effect of a pixel error, grows quickly as the point
+approaches the horizon ($\varphi+\arctan(v/f)\to0$). Errors in the tilt
+are the most critical at long range. The yaw, and the position of the
+camera on the map, only rotate and translate the ground frame rigidly:
+they are needed to align the output with a map or an orthophoto, but not
+to measure distances, speeds or sizes, which depend only on $K$, $h$,
+$\varphi$ and $\rho$.
+
+The parameters come from the installation: the height is measured or
+taken from the pole specification, tilt and roll from an inclinometer or
+the IMU of the camera, and $f$ from the datasheet. They can also be
+estimated from the image. The horizon line, through the vanishing points
+of parallel lane markings, gives the roll as its angle and the tilt as
+$\tan\varphi=(c_y-v_h)/f$, with $v_h$ the row of the horizon at the
+principal point. For pan-tilt-zoom cameras that report their angles and
+zoom, this model updates $H$ automatically whenever the camera moves,
+which the four-point method cannot do without new correspondences. When
+the calibration is known, as in DAIR-V2X-I, $H$ follows directly from it.
+
+\paragraph{Choosing between them.}
+The four-point method is the most accurate locally and needs no camera
+model, but requires identifiable ground points and has to be repeated if
+the view changes. The pose model needs no field measurements on the road
+and adapts to moving cameras, but it depends on the accuracy of $h$,
+$\varphi$, $\rho$ and $f$. In practice they combine well: the pose model
+gives an initial $H$, which a few ground points then refine. Either way,
+the footprint detector is unchanged; only $G=H^{-1}$ differs per camera.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.78,>=stealth]
+  % image plane
+  \draw[gray] (0,0) rectangle (3.2,2.2);
+  \node[font=\scriptsize,gray,above] at (1.6,2.2) {image};
+  \fill[red!12] (0.7,0.45) -- (2.35,0.6) -- (2.05,1.35) -- (0.85,1.25) -- cycle;
+  \draw[red!70!black,thick] (0.7,0.45) -- (2.35,0.6) -- (2.05,1.35) -- (0.85,1.25) -- cycle;
+  \draw[red!70!black,line width=2pt] (2.05,1.35) -- (0.85,1.25);
+  \draw[blue!60!black,dashed] (0.45,0.2) rectangle (2.6,1.9);
+  \fill[blue!60!black] (1.525,0.2) circle (1.6pt);
+  % arrow
+  \draw[->,thick] (3.45,1.1) -- (4.55,1.1) node[midway,above,font=\scriptsize] {$G=H^{-1}$};
+  % bird's-eye view
+  \draw[gray] (4.8,0) rectangle (8.0,2.2);
+  \node[font=\scriptsize,gray,above] at (6.4,2.2) {ground plane (m)};
+  \begin{scope}[shift={(6.4,1.05)},rotate=18]
+    \fill[red!12] (-0.4,-0.85) rectangle (0.4,0.85);
+    \draw[red!70!black,thick] (-0.4,-0.85) rectangle (0.4,0.85);
+    \draw[red!70!black,line width=2pt] (-0.4,0.85) -- (0.4,0.85);
+    \draw[->,blue!70!black] (0,0) -- (0,1.25) node[above,font=\scriptsize] {$\theta$};
+    \fill (0,0) circle (1.4pt);
+    \node[font=\scriptsize,right] at (0.42,-0.3) {$w$};
+    \node[font=\scriptsize,left] at (-0.42,-0.3) {$l$};
+  \end{scope}
+  \fill[blue!60!black] (6.05,0.12) circle (1.6pt);
+  \node[font=\scriptsize,blue!60!black,right] at (6.1,0.12) {box bottom};
+\end{tikzpicture}
+\caption{The four predicted corners (red) lie on the ground by
+construction, so $G$ maps them to a metric rectangle with centre, heading
+$\theta$, length $l$ and width $w$. The bottom-centre of the box (blue) is
+generally \emph{not} on the ground under the object and maps to a biased
+position.}
+\label{fig:homography}
+\end{figure}
+
+\subsection{From footprint to metric state}
+
+The four corners of the footprint are, by definition, points of the road
+plane, so Eq.~\eqref{eq:g} applies to them exactly, up to the planarity of
+the road and the prediction error. Mapping them gives a quadrilateral
+$\{\mathbf{X}_i\}_{i=0}^{3}$ on the ground from which the bird's-eye-view
+(BEV) state of the object follows directly
+(Fig.~\ref{fig:homography}):
+\begin{align}
+  \mathbf{c} &= \tfrac14 \textstyle\sum_i \mathbf{X}_i,
+  \nonumber\\
+  \mathbf{f} &= \tfrac12(\mathbf{X}_0+\mathbf{X}_1), \qquad
+  \mathbf{r} = \tfrac12(\mathbf{X}_2+\mathbf{X}_3),
+  \nonumber\\
+  \theta &= \operatorname{atan2}\bigl((\mathbf{f}-\mathbf{r})_Y,\,
+                                      (\mathbf{f}-\mathbf{r})_X\bigr),
+  \qquad l = \lVert\mathbf{f}-\mathbf{r}\rVert,
+  \nonumber\\
+  w &= \tfrac12\bigl(\lVert\mathbf{X}_0-\mathbf{X}_3\rVert
+                    +\lVert\mathbf{X}_1-\mathbf{X}_2\rVert\bigr),
+  \nonumber
+\end{align}
+where $\mathbf{f}$ and $\mathbf{r}$ are the midpoints of the front and
+rear edges.
+That is, the centre, the heading, given by the fixed corner order, and
+the length and width of the object on the ground: the bottom face of a 3D
+box, without its height, obtained from a 2D detector. Tracking the
+centre over time gives the speed and the trajectory in metres; the
+polygons themselves give metric gaps between objects (for near-miss and
+time-to-collision indicators) and the overlap with lane or parking-space
+polygons drawn once on the ground map.
+
+\paragraph{Uncertainty.}
+The keypoint head of \textsc{RFDETRPoly} predicts a 2D covariance
+$\Sigma_{\mathbf{x}}=\Lambda^{-1}$ for every corner. It propagates to the
+ground to first order through the Jacobian $J_G(\mathbf{x})$ of
+Eq.~\eqref{eq:g},
+\begin{equation}
+  \Sigma_{\mathbf{X}} \approx J_G(\mathbf{x})\,\Sigma_{\mathbf{x}}\,
+  J_G(\mathbf{x})^{\top},
+\end{equation}
+which grows with the distance to the camera, since one pixel covers more
+road far away. This gives each metric corner a calibrated weight for a
+tracker or for fusing several cameras, and makes the larger uncertainty of
+estimated ($v=1$) corners explicit.
+
+\paragraph{Geometric consistency.}
+On the ground, a footprint must be close to a rectangle whose dimensions
+are plausible for its class (e.g.\ $4.25\times1.69$\,m median for a DAIR
+car). Deviations in the right angles or in the size flag unreliable
+predictions, and a class-wise size prior can regularise the hidden corners.
+The motion direction of a track, also measured on the ground, can resolve
+the residual 180$^\circ$ ambiguity of the heading
+(Section~\ref{sec:repr}).
+
+\subsection{Why not the bottom of the box?}
+
+The usual shortcut without a footprint maps the bottom-centre of the box,
+$(c_x,\,c_y+h/2)$, through $G$. That point is the lowest \emph{visible}
+pixel of the object, which is generally not on the ground under its
+centre: for an elevated camera it lies at the nearest bumper or wheel, so
+the position is biased towards the camera by up to half the object length
+depending on its heading; and for occluded or truncated objects the box
+ends at the occluder or at the image border, so the mapped point can be
+metres away from the object. The box also gives no heading or extent. The
+footprint avoids these errors by construction, because what is predicted
+is exactly the set of ground points that the homography can map.
+
+\subsection{Advantages of the decoupled design}
+
+Keeping the network in image space and the geometry in a separate,
+per-camera homography has several practical advantages:
+\begin{itemize}\setlength\itemsep{1pt}
+  \item \emph{Camera-agnostic training.} The model needs no intrinsics,
+        extrinsics or 3D labels, so it can be trained on pooled data from
+        many cameras and annotated directly on images
+        (Section~\ref{sec:annot}).
+  \item \emph{Cheap installation.} Deploying on a new camera needs only
+        four or more ground correspondences, without retraining; if the
+        camera is moved, only $H$ is re-estimated.
+  \item \emph{Optional geometry.} Without a homography the footprint is
+        still useful in image space, for example to test which lane or
+        parking-space polygon an object occupies, which the box cannot do
+        reliably under perspective.
+  \item \emph{Metric output at negligible cost.} Applying $G$ to four
+        points per object is a $3\times3$ product, irrelevant compared
+        with the network.
+  \item \emph{Interpretability.} Errors can be analysed separately in
+        the detector (pixels) and in the camera model (metres).
+\end{itemize}
+
+\paragraph{Limitations.}
+The mapping assumes a planar road: slopes, cambers, kerbs and speed bumps
+introduce errors that grow with the distance, and objects on a different
+plane (e.g.\ on a pavement raised above the road) require their own
+homography or a piecewise-planar model. The metric error of a corner also
+depends on the range and the camera height: the same pixel error is a few
+centimetres close to the camera and far larger near the horizon. For
+reference, Gawroński and Czajewski~\cite{gawronski2026} report a median
+of 4.3\,px corresponding to about 0.9\,m at 40--80\,m. Evaluating our
+footprints in metres with the calibration of DAIR-V2X-I is future work.
+
+% =====================================================================
+\section{Method}
+
+\subsection{RFDETRPoly}
+
+\textsc{RFDETRPoly} uses the architecture of the RF-DETR keypoint preview
+unchanged: a DINOv2-S backbone with windowed attention (patch 12, input
+$576\times576$), a dual projector whose secondary memory feeds only the
+keypoint tokens, a two-stage encoder that proposes boxes and initial
+keypoint positions, and a 4-layer decoder in which every object query
+carries $K$ keypoint tokens processed by a GroupPose block
+(self-attention between the query and its tokens, deformable cross-attention
+around each keypoint, FFN). For every token the head outputs eight
+channels: the position relative to the box,
+\begin{equation}
+  \mathbf{k} = \boldsymbol{\delta}\odot(w,h) + (c_x,c_y),
+\end{equation}
+unbounded so that corners may leave the box; a \emph{findable} logit
+($v>0$); a \emph{visible} logit ($v=2$); the Cholesky factor of a 2D
+precision matrix $\Lambda=LL^\top$ ($\log l_{11}, l_{21}, \log l_{22}$);
+and a contribution to the class logit. Each class has its own four tokens,
+attention between tokens of different classes is masked, and the output
+uses the tokens of the predicted class.
+
+Only the parameters that depend on the keypoint schema change with respect
+to the pretrained 17-keypoint model: the learned keypoint queries and
+positional embeddings are resized by keeping their first rows, the
+precision channels are reset to the identity, and the classification
+layer is resized to the dataset classes.
+
+\paragraph{Loss.}
+After Hungarian matching (whose cost also includes the keypoint terms),
+the loss applied to every decoder layer and to the encoder is
+\begin{multline}
+  \mathcal{L} = 2\mathcal{L}_{cls} + 5\mathcal{L}_{L1}^{box}
+  + 2\mathcal{L}_{GIoU}\\
+  + \mathcal{L}_{L1}^{kp} + \mathcal{L}_{find} + \mathcal{L}_{vis}
+  + \mathcal{L}_{NLL},
+\end{multline}
+where $\mathcal{L}_{L1}^{kp}$ is the corner L1 distance divided by
+$\sqrt{wh}$, and
+\begin{equation}
+  \mathcal{L}_{NLL} = \tfrac{1}{2}\,\mathbf{d}^\top\Lambda\,\mathbf{d}/(wh)
+  - \log\det L
+\end{equation}
+is a Gaussian negative log-likelihood that lets the model declare a larger
+uncertainty for hidden corners. Both are computed on corners with $v>0$,
+i.e., estimated corners supervise the position exactly as visible ones;
+$\mathcal{L}_{find}$ and $\mathcal{L}_{vis}$ are binary cross-entropies on
+the four corners.
+
+\paragraph{Out-of-image corners.}
+We found that every augmentation path of the code base (torchvision,
+Albumentations and Kornia) sets to $v=0$ any keypoint that falls outside
+the image after a geometric transform. Because the pipeline always
+resizes, corners outside the image \emph{never} supervised the model,
+which is correct for human pose but wrong for truncated vehicles, whose
+base extends beyond the border. We added a training option that keeps
+labelled out-of-image keypoints and demotes them from $v=2$ to $v=1$.
+
+\paragraph{Size variants.}
+We combine the keypoint fields (group-pose head, dual projector, 4
+keypoints per class) with the Nano, Small, Medium and Large
+configurations of RF-DETR, starting from their detection weights; the
+keypoint branch is randomly initialised and the keypoint projector is
+cloned from the detection projector. The number of queries is reduced
+from 300 to 100 to bound the memory of the keypoint branch (DAIR images
+contain at most 62 objects). Parameter counts are given in
+Table~\ref{tab:variants}.
+
+\begin{table}[t]
+\centering\small
+\caption{Polygon variants (7 classes, 100 queries).}
+\label{tab:variants}
+\setlength\tabcolsep{4pt}
+\begin{tabular}{lcc}
+\toprule
+Variant & Input (px) & Params (M) \\
+\midrule
+RFDETRPoly (kp.\ preview) & 576 & 40.7 \\
+RFDETRPoly-Nano   & 384 & 35.4 \\
+RFDETRPoly-Small  & 512 & 38.0 \\
+RFDETRPoly-Medium & 576 & 40.5 \\
+RFDETRPoly-Large  & 704 & 40.7 \\
+YOLOX-Poly-S      & $576\times1024$ & 9.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{YOLOX-Poly}
+
+The target edge device has no NVIDIA GPU, where a ViT backbone with
+attention is expensive. We therefore extend YOLOX-S~\cite{yolox}, a purely
+convolutional, anchor-free detector, with a polygon branch per FPN level:
+two $3\times3$ convolutions and a $1\times1$ output with 8 coordinates and
+4 visibility logits per grid cell. Corners are decoded like the box
+centre, $(\mathbf{r}+\mathbf{g})\cdot s$. SimOTA assignment is unchanged.
+On positive cells and corners with $v>0$ we add an L1 term divided by
+$S$, an OKS term $1-\exp(-d^2/(2S^2(2\sigma)^2))$ with $\sigma=0.05$, and a
+BCE visibility term, weighted $2$, $5$ and $1$. $S$ is the square root of
+the area of the box enclosing both the object box and its corners, so that
+heavily occluded objects (small box, large polygon) do not dominate.
+Mosaic, mixup, affine, flip and letterbox transform the corners, and the
+classification layer is initialised from the matching COCO classes. As in
+YOLOv5, objects that keep less than 20\% of their box area after
+cropping, or degenerate boxes, are removed.
+
+% =====================================================================
+\section{Dataset annotation}
+\label{sec:annot}
+
+Footprints come from two sources that share the convention of
+Section~\ref{sec:repr}: manual annotation of images from the target
+cameras, following a written labelling guide, and automatic derivation
+from the 3D cuboids of existing roadside datasets. All quantitative
+results in this paper use the second source; the first defines how new
+data are labelled and makes the two interchangeable.
+
+\subsection{Manual annotation protocol}
+\label{sec:manual}
+
+\paragraph{Box and polygon.}
+The box covers only the \emph{visible} part of the object, whereas the
+polygon always describes the \emph{complete} base, even when it passes
+behind another object. Hidden corners are estimated and flagged with
+$v=1$ instead of being omitted: they supervise the corner position in the
+same way as visible ones (Section~\ref{sec:repr}), and only the visibility
+term distinguishes them. $v=0$ is reserved for corners whose position
+cannot be inferred at all.
+
+\paragraph{Procedure for a vehicle.}
+(i)~The annotator first decides the heading from what is visible:
+headlights or tail lights, windscreen, mirrors and the direction of the
+lane. (ii)~Visible corners are placed where the base rectangle touches the
+ground, below the bumpers and outside the wheels. (iii)~Hidden corners
+are estimated, from the most to the least reliable cue: dropping
+vertically from pillars, doors or roof edges; extending from the visible
+wheels along the vanishing lines of the road; and using typical
+dimensions (about $4.5\times1.8$\,m for a passenger car). The estimated
+base of an occluded vehicle may not lie in front of the base of the
+vehicle that occludes it.
+
+\paragraph{Persons.}
+The base is a small rectangle under the feet, as wide as the shoulders and
+as deep as a foot or a step, centred under the body, with its front where
+the torso faces. When the feet are hidden, the body vertical is extended
+to the ground using the height of other persons at the same distance as a
+reference (about 7.5 head heights).
+
+\paragraph{Hard cases.}
+In car parks seen from a pole, often only the roof of a vehicle is
+visible. All four corners are then $v=1$: the heading follows the
+windscreen, the main reference is the line pattern of the parking space,
+and the roof-to-base offset is measured on a neighbouring vehicle at the
+same distance whose base is visible, following the local verticals (lamp
+posts, columns) rather than the image vertical. The base is slightly
+larger than the roof and may not overlap the bases of its neighbours.
+When neither the heading nor the base position can be deduced, the
+annotator gives a best estimate with all corners at $v=1$ and flags the
+image for review; a supervisor decides whether to keep it.
+
+\paragraph{Tooling and format.}
+Any tool that exports COCO keypoints or YOLO pose can be used. In CVAT
+the classes share a 4-point skeleton whose edges draw the polygon; the
+\emph{occluded} attribute maps to $v=1$ and \emph{outside} to $v=0$.
+Annotations are stored as COCO keypoints (one JSON file per split, the
+keypoint names in the category and a closed skeleton
+$[1,2],[2,3],[3,4],[4,1]$), with \texttt{flip\_idx}~$=[1,0,3,2]$ for the
+YOLO format. A review checklist covers the corner order, the front edge,
+corners kept outside the image and the visibility flags.
+
+\subsection{Automatic annotation from 3D cuboids}
+\label{sec:auto}
+
+\paragraph{Projection.}
+DAIR-V2X-I~\cite{dairv2x} provides $1920\times1080$ images from
+intersection pole cameras and, for every object, a 3D cuboid (centre,
+size and yaw) in a virtual-LiDAR frame together with a 2D box of its
+visible extent. We take the four bottom corners of the cuboid, transform
+them to the camera frame with the provided extrinsics and project them
+with the intrinsics $K$. The object's $+x$ axis (direction of the yaw) is
+its front and $+y$ its left, which yields the order front-left,
+front-right, rear-right, rear-left. The geometry was checked against the
+official projection code on 100 random objects and the corner order on
+objects with yaw $0^\circ$ and $90^\circ$; a visual review confirmed that
+vehicle bases lie under the wheels with the correct front, and person
+bases at the feet. The 2D box of the dataset is kept as the object box.
+
+\paragraph{Visibility.}
+DAIR does not provide per-corner visibility, so it is derived from the
+geometry and the object-level occlusion flag (Table~\ref{tab:vis}).
+Inspection of the first conversion revealed corners up to 6\,000\,px away
+from the image, in vehicles truncated by the border of which only a thin
+strip is visible; their position is not inferable from the image, so
+corners that are outside the image \emph{and} farther than
+$3\sqrt{wh}$ from the box centre are set to $v=0$ (1\,466 objects).
+
+\begin{table}[t]
+\centering\small
+\caption{Visibility flags in the labelling guide and as derived from the
+DAIR-V2X-I cuboids.}
+\label{tab:vis}
+\setlength\tabcolsep{3pt}
+\begin{tabular}{cp{0.27\linewidth}p{0.52\linewidth}}
+\toprule
+$v$ & Guide & Derived from cuboids \\
+\midrule
+2 & visible & all other corners \\
+1 & occluded or estimated (always annotated) &
+    outside the image; all four if the object is occluded; otherwise the
+    corner farthest from the camera (self-occluded) \\
+0 & not inferable &
+    outside the image and farther than $3\sqrt{wh}$ from the box centre \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Classes.}
+Table~\ref{tab:classes} maps the DAIR types to our 7 classes. Cyclists and
+motorcyclists are annotated by DAIR as a single cuboid together with their
+vehicle, so their footprint is that of the bicycle or motorcycle and the
+rider is not a separate person; a visual check on enlarged crops confirmed
+that the front edge falls on the side the rider faces. Pedestrians pushing
+barrows (128 objects) and traffic cones are discarded. Height, 3D
+position and calibration are not transferred.
+
+\begin{table}[t]
+\centering\small
+\caption{DAIR-V2X-I object types (official train + val) and the classes
+used here. Median cuboid size length $\times$ width $\times$ height.}
+\label{tab:classes}
+\setlength\tabcolsep{3pt}
+\begin{tabular}{lrcl}
+\toprule
+DAIR type & Objects & Size (m) & Class \\
+\midrule
+Car          & 91\,443 & $4.25\times1.69\times1.35$  & car \\
+Van          &  6\,767 & $4.57\times1.71\times1.75$  & van \\
+Truck        &  3\,501 & $5.07\times2.46\times2.67$  & truck \\
+Bus          &  3\,379 & $10.68\times2.50\times3.06$ & bus \\
+Pedestrian   & 25\,194 & $0.45\times0.50\times1.62$  & person \\
+Cyclist      & 17\,244 & $1.56\times0.55\times1.45$  & bicycle \\
+Motorcyclist & 18\,256 & $1.74\times0.64\times1.42$  & motorcycle \\
+Barrowlist   &     128 & $0.87\times0.51\times0.89$  & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Quality checks.}
+Every image has annotations and no box is degenerate or outside the
+image. In the training split 70\% of the corners are visible ($v=2$) and
+30\% estimated ($v=1$); 7\% of the objects have at least one corner
+outside the image and 1.1\% at least one corner with $v=0$. Forty-three
+training objects have a box side below 8\,px and are kept. A script draws
+the boxes, polygons, front edges and visibility flags on random samples
+for visual inspection.
+
+% =====================================================================
+\section{Data}
+
+\paragraph{Synthetic sanity check.}
+A procedural dataset of $640\times480$ images (camera at 6\,m, 22$^\circ$
+tilt) with 1--5 oriented cuboids whose front face is painted in a distinct
+colour (902/170/81 objects) was used to validate the pipeline. After 30
+epochs the keypoint AP reached 0.63 and the test median corner error
+2.3\,px (1.7\,px visible, 3.2\,px estimated). It also showed the first
+180$^\circ$ flips when the front face is not visible.
+
+\paragraph{DAIR-V2X-I footprints.}
+The footprints derived in Section~\ref{sec:auto} are split as follows.
+The official training split is used for training. The official
+validation split is divided into two contiguous halves by frame id
+(valid and test), so that near-identical neighbouring frames do not
+straddle both; the official test split has no public labels.
+Table~\ref{tab:data} summarises the result.
+
+\begin{table}[t]
+\centering\small
+\caption{DAIR-V2X-I footprint dataset (7 classes).}
+\label{tab:data}
+\begin{tabular}{lrr}
+\toprule
+Split & Images & Objects \\
+\midrule
+train & 5\,042 & 118\,147 \\
+valid & 1\,008 & 18\,736 \\
+test  & 1\,008 & 28\,901 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Experiments}
+
+\subsection{Setup}
+\textsc{RFDETRPoly} is trained for 30 epochs at 576\,px (batch 2,
+gradient accumulation 4, AdamW with constant learning rate $10^{-4}$, EMA
+of the weights with decay 0.993, horizontal flip and multi-scale). The
+checkpoint is selected by the smoothed keypoint AP on valid (epoch 25).
+YOLOX-Poly-S is trained for 100 epochs at $576\times1024$ (the same number
+of pixels as $768\times768$), batch 8, FP16, SGD with cosine schedule and
+no mosaic/mixup in the last 15 epochs. RFDETRPoly-Nano is trained at
+384\,px for 30 epochs with batch 4 and accumulation 2. All training ran on
+a single RTX~3060 (12\,GB).
+
+\paragraph{Metrics.}
+\emph{Polygon AP} is the COCO~\cite{coco} keypoint AP with the four corners and
+$\sigma=0.05$. On test we also match predictions to ground truth by box
+IoU $\ge 0.5$ and report the per-corner Euclidean error in pixels of the
+original image, the OKS, and the fraction of polygons that fit better
+after a 180$^\circ$ rotation $(0,1,2,3)\mapsto(2,3,0,1)$ or a mirror. For
+the comparison, both models share the same post-processing: score
+threshold 0.3, class-agnostic NMS at IoU 0.7 and removal of boxes contained
+at 90\% in a higher-scoring box.
+
+\subsection{Training behaviour}
+
+The keypoint branch starts slowly: the inherited keypoint queries
+correspond to facial and upper-body joints of the pose model. On the
+synthetic data the polygon AP is zero for about five epochs; on DAIR with
+7 classes it reaches 0.078 after the first epoch and 0.392 at epoch 25,
+when it begins to overfit (the training loss keeps decreasing while valid
+AP drops). Lowering the learning rate by $10\times$ after epoch 20 did not
+help (0.385), presumably because the EMA already smooths the oscillations.
+Fine-tuning at 768\,px improved the first epoch (0.412) and then degraded,
+as the fresh optimiser at full learning rate disrupts a converged model.
+Instead, \emph{evaluating} the 576\,px model at a higher resolution, without
+retraining, improves every metric (Table~\ref{tab:res}); we adopt 768\,px.
+
+\begin{table}[t]
+\centering\small
+\caption{RFDETRPoly (trained at 576) evaluated at higher resolution on
+the full test split. Err.: median corner error.}
+\label{tab:res}
+\setlength\tabcolsep{3pt}
+\begin{tabular}{lccccc}
+\toprule
+Input & Matched & Err.\ (px) & OKS & Box AP & AP pers. \\
+\midrule
+576 & 27\,922 & 4.12 & 0.721 & 0.633 & 0.487 \\
+672 & 28\,076 & 3.95 & 0.732 & 0.647 & 0.514 \\
+768 & 28\,160 & 3.86 & 0.738 & 0.657 & 0.536 \\
+864 & 28\,202 & 3.84 & 0.739 & 0.661 & 0.547 \\
+960 & 28\,159 & 3.79 & 0.744 & 0.664 & 0.556 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+YOLOX-Poly behaves like YOLOX: polygon AP on valid plateaus around 0.30
+between epochs 40 and 85 and jumps to 0.388 in the last 15 epochs without
+mosaic and mixup (box AP 0.689).
+
+RFDETRPoly-Nano, which starts from detection weights with a randomly
+initialised keypoint branch, has zero polygon AP during the first two
+epochs (median corner error still about 20\,px, below the OKS threshold)
+and then climbs steadily: 0.066 at epoch 3, 0.207 at epoch 7, 0.273 at
+epoch 13 and 0.325 at epoch 30 (polygon AP$_{50}$ 0.541, box AP 0.560 on
+valid), about 19\,min per epoch. Unlike the 576\,px model it was still
+improving at the end, so a longer schedule would likely help.
+
+\subsection{Comparison on test}
+
+Table~\ref{tab:main} compares the adopted transformer and YOLOX-Poly-S on
+the 28\,901 test objects. The polygon quality is practically identical:
+the same median corner error (3.86\,px), the same median for visible
+(2.9--3.0\,px) and estimated (5.13\,px) corners, and a slightly higher
+OKS for YOLOX. YOLOX gives clearly better boxes (+3.6 AP) and is better in
+every class (e.g.\ person 0.536$\to$0.576, truck 0.491$\to$0.540), but it
+misses more motorcycles (89.8\% vs.\ 96.3\% matched).
+
+RFDETRPoly-Nano at its training resolution (384\,px) is clearly behind:
+it matches 90.9\% of the objects, with a median corner error of 5.31\,px
+and a box AP of 0.536. Persons suffer most (77.8\% matched, AP 0.318), as
+a distant pedestrian covers very few pixels at 384\,px. As with the
+larger model, inferring at a higher resolution without retraining helps
+substantially: at 512\,px the median error drops to 4.66\,px and the box
+AP rises to 0.592 (person 0.406); 576\,px adds little more (4.55\,px,
+0.597).
+
+\begin{table*}[t]
+\centering\small
+\caption{Test split of DAIR-V2X-I footprints (1\,008 images, 28\,901
+objects). Same post-processing for all models (threshold 0.3,
+class-agnostic NMS 0.7, containment 0.9). Latency: network only, ONNX
+Runtime 1.24, FP32, batch 1, median of repeated runs; GPU RTX~3060, CPU
+Intel i7-7700K (8 threads). RFDETRPoly-Nano is trained at 384\,px; the
+512\,px column is the same model inferred at a higher resolution.}
+\label{tab:main}
+\setlength\tabcolsep{4pt}
+\begin{tabular}{lcccc}
+\toprule
+ & RFDETRPoly & YOLOX-Poly-S & RFDETRPoly-Nano & RFDETRPoly-Nano \\
+ & @768 & @$576\times1024$ & @384 & @512 \\
+\midrule
+Objects matched            & \textbf{28\,160 (97.4\%)} & 27\,757 (96.0\%) & 26\,281 (90.9\%) & 27\,359 (94.7\%) \\
+Corner error, mean / median (px) & \textbf{6.15 / 3.86} & 6.22 / \textbf{3.86} & 7.86 / 5.31 & 7.12 / 4.66 \\
+Median, visible / estimated (px) & \textbf{2.94 / 5.13} & 2.98 / \textbf{5.13} & 4.37 / 6.51 & 3.76 / 5.87 \\
+OKS mean / $>0.75$         & 0.738 / 62.1\% & \textbf{0.747 / 64.3\%} & 0.651 / 48.6\% & 0.685 / 53.8\% \\
+Flipped (180$^\circ$ + mirror) & \textbf{3.4\%} & 3.5\% & 4.9\% & 4.6\% \\
+Box AP$_{50:95}$ / AP$_{50}$ & 0.657 / 0.848 & \textbf{0.693 / 0.885} & 0.536 / 0.774 & 0.592 / 0.815 \\
+\midrule
+Checkpoint size            & 163\,MB & \textbf{79\,MB} & 142\,MB & 142\,MB \\
+ONNX size (FP32)           & 141\,MB & \textbf{39.5\,MB} & 117\,MB & 124\,MB \\
+GPU, ONNX Runtime CUDA (ms) & 85.9 & \textbf{11.9} & 17.6 & 24.1 \\
+CPU, ONNX Runtime (ms)     & 2\,426 & \textbf{230} & 284 & 495 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\safeimage{0.49\linewidth}{figures/rfdetr_dair_test.jpg}\hfill
+\safeimage{0.49\linewidth}{figures/yolox_dair_test.jpg}
+\caption{The same DAIR-V2X-I test image processed by RFDETRPoly (left,
+TensorRT FP16, 768\,px) and YOLOX-Poly-S (right, ONNX Runtime on CPU).
+Boxes cover the visible extent; filled polygons are the predicted ground
+footprints, with the front edge drawn thicker and a dot on the front-left
+corner.}
+\label{fig:qual}
+\end{figure*}
+
+\paragraph{Per-class behaviour.}
+For the transformer at epoch 25 (576\,px), cars have a median error of
+3.5\,px and an OKS of 0.81, while persons reach 4.9\,px and 0.54. Persons
+are by far the most often flipped class (16.9\%), since the orientation of
+a pedestrian seen from above is ambiguous; trucks follow (8.6\%), because
+cab and trailer are hard to tell apart from a high viewpoint. The main
+classification errors are van$\to$car (22.5\%) and
+bicycle$\to$motorcycle (9\%), both ambiguous also in the annotation;
+merging car and van at inference is our recommended setting.
+
+\subsection{Deployment}
+
+All models are exported to ONNX and, for the transformer, to TensorRT. On
+the RTX~3060, the TensorRT FP16 engine of RFDETRPoly at 576\,px takes
+13.6\,ms (FP32 42\,ms); INT8 gives no further speed-up (14.5\,ms) and
+loses 0.7 box AP, and ONNX INT8 loses 2 AP and 0.25\,px of corner error.
+TensorRT FP16 reproduces the PyTorch metrics on 300 test images
+(3.47 vs.\ 3.47\,px, box AP 0.624). On a 2688$\times$1512 video the
+whole pipeline (decode, pre-processing, engine, post-processing, drawing,
+encoding) runs at 15--17\,FPS.
+
+\paragraph{FP16 ONNX.}
+Converting the FP32 ONNX graph with standard tools fails because RF-DETR
+inserts explicit casts to FP32. We instead trace the network in half
+precision behind a wrapper with FP32 inputs and outputs. ONNX Runtime 1.20
+has no FP16 \texttt{GridSample} kernel on CUDA, so the 24 sampling nodes of
+the deformable attention fall back to the CPU and FP16 becomes slower than
+FP32 (160 vs.\ 72\,ms); keeping only that sampling in FP32 fixes it
+(Table~\ref{tab:fp16}). On CPU FP16 is not beneficial. For the Nano
+variant (384\,px) FP16 only halves the file (117 to 59\,MB): the network
+is so small that the casts outweigh the gain, 19.8 vs.\ 17.6\,ms on GPU
+and 402 vs.\ 284\,ms on CPU.
+
+\begin{table}[t]
+\centering\small
+\caption{FP16 vs.\ FP32 ONNX of RFDETRPoly (576\,px, 20 test images,
+threshold 0.4). Differences are measured against FP32.}
+\label{tab:fp16}
+\begin{tabular}{lcc}
+\toprule
+ & FP32 & FP16 \\
+\midrule
+File size              & 138\,MB & 69.5\,MB \\
+Detections matched     & --      & 100\% \\
+Box diff.\ median / p95 (px)    & -- & 0.27 / 1.1 \\
+Corner diff.\ median / p95 (px) & -- & 0.38 / 2.0 \\
+Same class             & --      & 96\% \\
+RTX 3060, ORT CUDA     & 72\,ms  & \textbf{53\,ms} \\
+i7-7700K, ORT CPU      & \textbf{1.29\,s} & 1.91\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Discussion and limitations}
+
+\paragraph{Which model to deploy.}
+On a device without an NVIDIA GPU, YOLOX-Poly-S is the better choice: the
+footprint is as accurate, the boxes are better and its network is about
+10$\times$ faster on CPU (230 vs.\ 2\,426\,ms with ONNX Runtime), with a
+3.6$\times$ smaller model. Shrinking the transformer does not change this
+conclusion: RFDETRPoly-Nano almost matches the CPU latency of YOLOX-S at
+384\,px (284\,ms) but loses 1.5\,px of median corner error and 16 points
+of box AP; at 512\,px it recovers part of the accuracy at twice the
+latency (495\,ms) and is still behind in every metric. The transformer
+remains attractive on NVIDIA hardware with TensorRT, and provides
+per-corner uncertainty and visibility estimates that the convolutional
+baseline does not model.
+
+\paragraph{Orientation ambiguity.}
+The fixed corner order makes a correctly shaped polygon rotated by
+180$^\circ$ receive the maximum loss, and a wrongly annotated front
+penalises a correct prediction. This mostly affects persons. A loss
+tolerant to the 180$^\circ$ rotation (e.g.\ the minimum over both orders,
+with a separate heading term) is future work.
+
+\paragraph{Normalisation by the visible box.}
+Both the keypoint loss and OKS are normalised by the area of the visible
+box. For heavily occluded objects (e.g.\ only the roof visible in a
+parking lot) the box is small and the polygon large, which inflates their
+weight; YOLOX-Poly already uses the box enclosing the corners.
+
+\paragraph{Domain gap.}
+All quantitative results come from DAIR-V2X-I, whose footprints are
+projections of LiDAR-derived cuboids, and whose visibility flags are
+derived heuristically (Section~\ref{sec:auto}). On our own test-track video the model generalises
+qualitatively, but a quantitative evaluation on manually annotated data
+from the target cameras, labelled with the protocol of
+Section~\ref{sec:manual}, is pending.
+
+% =====================================================================
+\section{Conclusion}
+
+Representing the ground footprint as four ordered keypoints lets existing
+keypoint detectors predict where persons and vehicles touch the ground,
+from a single image and without calibration. With minimal changes to
+RF-DETR (keeping out-of-image corners, schema-aware weight loading and
+size variants) and a lightweight YOLOX extension, we obtain a median
+corner error below 4\,px on 1080p roadside images, real-time inference
+with TensorRT and a CPU-friendly alternative of comparable footprint
+accuracy.
+
+% =====================================================================
+% "References" section (heading printed by the bibliography; the line below
+% also lists it in the PDF bookmarks like the other sections).
+\phantomsection\addcontentsline{toc}{section}{\refname}
+{\small
+\bibliographystyle{ieeetr}
+\bibliography{references}}
+
+\end{document}

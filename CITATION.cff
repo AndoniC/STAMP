@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "STAMP: Single-view Transformer and Alternative Models for Polygons"
+type: software
+authors:
+  - family-names: "Cortés Vidal"
+    given-names: "Andoni"
+    orcid: "https://orcid.org/0000-0002-7158-0175"
+  - family-names: "Barandiarán Martirena"
+    given-names: "Javier"
+    orcid: "https://orcid.org/0000-0002-8135-0410"
+repository-code: "https://github.com/AndoniC/STAMP"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-15"
+keywords:
+  - object detection
+  - keypoints
+  - ground footprint
+  - homography
+  - RF-DETR
+  - YOLOX

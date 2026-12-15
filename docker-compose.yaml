@@ -1,0 +1,46 @@
+# STAMP: training / export / inference container (see INSTALL.md, "Docker").
+#
+#   docker compose build
+#   docker compose run --rm stamp            # bash in /workspace (= this repository, read-write)
+#   python3.12 tools/train_poly.py data/my_dataset runs/my_model --epochs 30
+#
+# Optional variables (shell or a .env file next to this one):
+#   UID / GID      user inside the container, so files written to the repo belong to you (Linux: `id -u` / `id -g`)
+#   GPU            GPU index or "all" (default 0)
+#   MODELS_CACHE   host folder for downloaded pretrained weights (default ./models/cache)
+#   MEDIA_DIR      host folder with input videos, mounted read-only at /media (default ./media)
+#
+# Host requirements: NVIDIA driver + NVIDIA Container Toolkit (Linux) or Docker Desktop with the WSL2 backend (Windows).
+
+services:
+  stamp:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: stamp:latest
+    user: "${UID:-1000}:${GID:-1000}"
+    # Docker's default /dev/shm (64 MB) kills the DataLoader workers with "bus error".
+    shm_size: "16gb"
+    working_dir: /workspace
+    volumes:
+      - ./:/workspace
+      - ${MODELS_CACHE:-./models/cache}:/models_cache
+      - ${MEDIA_DIR:-./media}:/media:ro
+      # X11 for `video_poly.py --show` (Linux hosts only; run `xhost +local:` first).
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+    environment:
+      - HOME=/tmp
+      # rf-detr downloads its pretrained weights under $HOME/.roboflow; keep them on the host instead.
+      - RF_HOME=/models_cache/rfdetr
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - DISPLAY=${DISPLAY:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU:-0}"]
+              capabilities: [gpu]
+    stdin_open: true
+    tty: true
+    command: [bash]
