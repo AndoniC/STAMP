@@ -578,7 +578,69 @@ Plain RF-DETR box detectors are accepted too; they are drawn without a polygon.
 - **Timing summary:** `OUTPUT.mp4.stats.json` is written next to the video, with the mean, median and p95 inference time and the model and total FPS.
 - **What "inference" means:** in the panel it includes pre-processing, network and post-processing on the full frame. It is therefore higher than the network-only latency in the README.
 
-### 6.2 Every model in a folder
+### 6.2 Ground plane: metric grid and object positions (`--ground`)
+
+With a calibration JSON, `video_poly.py` computes the ground homography and draws, on the image:
+- **a metric grid:**
+  - lines parallel to the X axis are red and lines parallel to the Y axis are green;
+  - the 50 cm lines are dashed and faint, and the metre lines are solid and stronger;
+  - the lines `y = 0` (X axis) and `x = 0` (Y axis) are wider;
+  - every line runs to its vanishing point or leaves the image;
+  - far away, lines that would be closer than 14 px (50 cm) or 10 px (metre) are not drawn.
+- **the horizon and the vanishing points:**
+  - the horizon is a white line;
+  - each vanishing point of the grid that falls inside the image is circled and labelled.
+- **the axes:** arrows from (0, 0) to (100, 0) in red and from (0, 0) to (0, 100) in green.
+- **distance marks every 5 m** from the origin: under the X axis ("−5 m", "5 m", …) and to the right of the Y axis ("5 m", "10 m", …). Towards the horizon, a mark that would overlap the previous one is skipped.
+- **three vectors per object**, where (cx, cy) is the centre of its footprint polygon on the ground. For a box-only detector it is the centre of the bottom edge of the box. Each vector has a black outline so it stands out from the grid.
+  - origin → (cx, cy), in yellow;
+  - (0, cy) → (cx, cy), parallel to X, in magenta;
+  - (cx, 0) → (cx, cy), parallel to Y, in cyan.
+
+Every vector is labelled with its length in centimetres, written along the vector.
+
+```bash
+python tools/video_poly.py models/rfdetr_poly_fp16_768.trt media/video.mp4 media/out/video_ground.mp4 --ground media/video.json
+```
+
+The JSON can take one of three forms. Lengths are in cm, unless `"units": "m"` or `"mm"` is given.
+
+| Form | Keys | Origin (0, 0) |
+|---|---|---|
+| Camera | `K` (3x3), `height`, `angles: {tilt, roll, yaw}` (degrees) | ground point under the camera |
+| Camera, explicit extrinsics | `K`, `R` (3x3, world→camera), `t`, optional `ground_z` | world origin, ground at Z = `ground_z` |
+| Point correspondences | `points: {image: [[u, v], …], ground: [[x, y], …]}`, at least 4 | the one in your ground coordinates |
+| Matrix | `homography` (3x3, ground→image; `"direction": "image_to_ground"` for the inverse) | the one in the matrix |
+
+**Camera form**
+
+```json
+{"K": [[2527.45, 0, 1344], [0, 2527.45, 756], [0, 0, 1]], "d": [0, 0, 0, 0, 0],
+ "img_size": [2688, 1512], "height": 508, "angles": {"tilt": -15.0, "roll": 0.0, "yaw": 0.0}}
+```
+
+With all angles at 0, the camera is level and looks along +Y. X points to its right and Z up.
+- `tilt` **negative looks down**.
+- `yaw` positive turns the camera towards +X.
+- `roll` positive turns the camera clockwise around its optical axis, as seen from behind it.
+
+**Optional keys, in every form**
+
+| Key | Effect |
+|---|---|
+| `img_size` | Size of the calibration image. A video of another resolution is scaled |
+| `origin` or `displacement` (`[x, y]` or `{"x": .., "y": ..}`) | Moves (0, 0) to that ground point, given in the calibration's coordinates. With the camera form the default origin, under the camera, is usually outside the image, so the axes are not visible. Example: `"displacement": {"x": 0, "y": 1000}` puts the origin 10 m in front of the camera |
+| `grid: {step, major, max_distance, ticks}` | Grid spacing, spacing of the stronger lines, how far to draw, and spacing of the distance marks on the axes (defaults 50, 100, 5000 and 500 cm; `ticks: 0` turns the marks off). `ticks` can also go at the top level, one value for both axes (`"ticks": 1000`) or one per axis (`{"x": 500, "y": 1000}` or `[500, 1000]`; a missing axis keeps 500). Any other value (text, `true`, a list of 3…) stops with a clear error. The marks are drawn once and copied onto each frame, so a small spacing costs only at startup |
+| `axes` | Length of the axes (default 100 cm) |
+| `labels: {vanishing_point, horizon}` | Texts drawn on the image (defaults `"vanishing point"` and `"horizon"`), e.g. `{"vanishing_point": "punto de fuga", "horizon": "horizonte"}` |
+
+**Notes**
+- **Is the origin visible?** The ground point at the bottom edge of the image must be closer to the camera than the origin. For the example camera (508 cm high, tilt −15°), the bottom edge is about 825 cm in front of the camera, so `displacement` must be larger than about 830 cm in `y`. With 1000 cm the origin sits about 220 px above the bottom edge.
+- **Startup log:** the console prints the source of the homography and the image row of the horizon. With point correspondences it also prints the reprojection RMS.
+- **Lens distortion:** if `d` is non-zero, it is removed from the detection points before projecting them to the ground. The grid and the vectors are still drawn with the pinhole model.
+- **Accuracy:** the distances are only as good as the calibration. The `height` sets the scale.
+
+### 6.3 Every model in a folder
 
 `tools/make_videos.ps1` (Windows) and `tools/make_videos.sh` (Linux/Docker) process one video with every `.onnx`/`.trt` in `models/`. They write `models/videos/<model>_<ext>.mp4`, e.g. `rfdetr_nano_fp16_384_onnx.mp4`, with its `.stats.json` and `.log`. Existing videos are skipped unless forced.
 

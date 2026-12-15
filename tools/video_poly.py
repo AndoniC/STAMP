@@ -4,7 +4,7 @@ Usage:
     python video_poly.py MODEL INPUT OUTPUT [--info left|top|overlay] [--precision fp32|fp16] [--device auto|cpu|cuda:0]
                          [--threshold 0.4] [--reader gstreamer|opencv] [--writer gstreamer|opencv]
                          [--encoder x264|nvh264|openh264] [--fps 10] [--max-frames N] [--show]
-                         [--nms 0.7] [--merge van=car | van=car,motorcycle=bicycle | none]
+                         [--nms 0.7] [--merge van=car | van=car,motorcycle=bicycle | none] [--ground calib.json]
 
 MODEL selects the runtime by its extension:
     .pth   PyTorch checkpoint (the original model). --precision fp32|fp16, --device cpu|cuda:0.
@@ -26,6 +26,13 @@ Detections go through stamp/postprocess.py: class merging (``--merge``, ``van=ca
 classes, ``none`` to turn it off), then a class-agnostic NMS (``--nms``,
 IoU 0.7 by default, plus same-class boxes 90 % inside a better one; ``--nms 1`` or ``--all-classes`` turns it off) that removes the same object found twice, with
 another class or by another query.
+
+``--ground calib.json`` adds the ground plane (stamp/ground_plane.py): a homography from point correspondences, a
+3x3 matrix, or a camera (K, height, tilt/roll/yaw), with an optional ``displacement`` of the origin. It draws a
+metric grid every 50 cm (dashed) and every metre (solid) up to the vanishing points, the wider X (red) and
+Y (green) axis lines, the horizon and the vanishing points, distance marks every 5 m (``ticks``) along the axes,
+and per object three vectors with their length in cm: origin -> footprint centre (cx, cy) in yellow,
+(0, cy) -> centre in magenta and (cx, 0) -> centre in cyan.
 
 A ``OUTPUT.stats.json`` with the timing summary is written next to the video.
 """
@@ -79,6 +86,7 @@ from rfdetr.utilities.keypoints import precision_cholesky_to_pixel_covariance
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root: the embedded Python ignores PYTHONPATH
 # Shared postprocess: default NMS IoU, class merging (van=car) and class-agnostic NMS.
+from stamp.ground_plane import GroundPlane
 from stamp.postprocess import DEFAULT_NMS_IOU, merge_ids, parse_merge, postprocess
 # Detects whether a .pth is a YOLOX-Poly checkpoint (without importing the yolox package).
 from stamp.yolox_poly.predict import is_yolox_checkpoint
@@ -1052,12 +1060,22 @@ def draw_detections(image: np.ndarray, detections: sv.Detections) -> np.ndarray:
     return annotated
 
 
+def class_colours(detections: sv.Detections) -> list[tuple[int, int, int]]:
+    """BGR colour of each detection, from the same palette as the boxes and polygons."""
+    ids = detections.class_id if detections.class_id is not None else np.zeros(len(detections), int)
+    return [sv.ColorPalette.DEFAULT.by_idx(int(i)).as_bgr() for i in ids]
+
+
 class Renderer:
     """Background thread: draw boxes and polygons, add the panel, encode (and show) each frame, in order."""
 
-    def __init__(self, args: argparse.Namespace, fps: float, scale: float) -> None:
+    def __init__(
+        self, args: argparse.Namespace, fps: float, scale: float, ground: GroundPlane | None = None
+    ) -> None:
         # Command-line options, output FPS and text scale.
         self.args, self.fps, self.scale = args, fps, scale
+        # Optional ground plane (--ground): grid under the detections, vectors over them.
+        self.ground = ground
         # The writer is created with the first frame, once the final size with panel is known.
         self.writer = None
         # First error raised in the thread (re-raised in the main thread).
@@ -1096,7 +1114,11 @@ class Renderer:
                 # Unpack the work item.
                 image, detections, lines = item
                 # Ground boxes and polygons (or boxes only, if the model gives no polygon) drawn on the image.
-                annotated = draw_detections(image, detections)
+                if self.ground is None:
+                    annotated = draw_detections(image, detections)
+                else:
+                    annotated = draw_detections(self.ground.draw_grid(image), detections)
+                    annotated = self.ground.draw_vectors(annotated, detections, self.scale, class_colours(detections))
                 # Add the panel and pad to the size the encoder needs.
                 canvas = even_canvas(compose(annotated, lines, args.info, args.panel_size, self.scale))
                 # First frame: create the writer with the final size.
@@ -1198,6 +1220,13 @@ def main() -> None:
     parser.add_argument("--no-compile", action="store_true", help="PyTorch: skip the torchscript trace")
     # Also show the frames in a window.
     parser.add_argument("--show", action="store_true", help="also show the frames in a window (q to stop)")
+    # Ground-plane calibration: metric grid, axes and per-object position vectors.
+    parser.add_argument(
+        "--ground",
+        type=Path,
+        help="JSON with the ground homography (points, 3x3 matrix or camera K/height/angles): draws a metric grid, "
+        "the axes and the position vectors of each object (see stamp/ground_plane.py)",
+    )
     # rfdetr ONNX: do not downscale the frame with OpenCV before predict() (rfdetr's original, slower path).
     parser.add_argument(
         "--no-cpu-resize",
@@ -1242,7 +1271,13 @@ def main() -> None:
     # Empty statistics and written-frame counter.
     stats, written = Stats(), 0
     # Start the drawing/encoding thread.
-    renderer = Renderer(args, source.fps, scale)
+    # Ground plane for the frame size, if --ground was given.
+    ground = GroundPlane.from_json(args.ground, source.width, source.height) if args.ground else None
+    if ground is not None:
+        horizon = ground.horizon_v()
+        print(f"Ground plane: {ground.source}; horizon at v={horizon:.0f} px" if horizon is not None
+              else f"Ground plane: {ground.source}")
+    renderer = Renderer(args, source.fps, scale, ground)
     # Whether the model warm-up has been done.
     warmed_up = False
     # Overall start time.

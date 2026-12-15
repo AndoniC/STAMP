@@ -24,6 +24,7 @@ With a ground-plane homography, those corners turn directly into position, headi
 - **YOLOX-Poly:** a convolution-only alternative for CPUs, NPUs and boards without an NVIDIA GPU.
 - **Export:** ONNX (FP32, FP16, INT8) and TensorRT (FP32, FP16, INT8).
 - **Video tool:** a GStreamer-based tool that writes annotated videos with a timing panel.
+- **Metric ground plane:** from a camera calibration or point correspondences, the video tool draws a metric grid and each object's position on the ground in centimetres.
 - **Training data:** conversion from DAIR-V2X-I 3D cuboids to the footprint format, plus a synthetic dataset for smoke tests.
 
 ## Results
@@ -68,6 +69,7 @@ Run a trained model on a video. Download the models from the [releases](https://
 ```bash
 python tools/video_poly.py models/rfdetr_poly_fp16_768.trt input.mp4 output.mp4 --info top
 python tools/video_poly.py models/yolox_s_fp32_576x1024.onnx input.mp4 output.mp4 --device cpu
+python tools/video_poly.py models/rfdetr_poly_fp16_768.trt input.mp4 output.mp4 --ground calib.json   # metric ground plane
 ```
 
 Use it from Python:
@@ -109,7 +111,7 @@ The full workflow (dataset, training, export, inference, video) is in [INSTALL.m
 
 ```text
 STAMP/
-├── stamp/                 Python library: post-processing (NMS, class merging) and YOLOX-Poly (head, data, losses, predictor)
+├── stamp/                 Python library: post-processing (NMS, class merging), ground-plane homography, YOLOX-Poly
 ├── tools/                 Command-line tools: train, evaluate, export, predict, video, dataset checks
 │   └── datasets/          DAIR-V2X-I download and conversion to the footprint format
 ├── deploy/                Self-contained inference for other projects (works with the original rf-detr), reference outputs
