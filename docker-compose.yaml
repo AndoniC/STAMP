@@ -1,39 +1,113 @@
-# STAMP: training / export / inference container (see INSTALL.md, "Docker").
+# STAMP: training / export / inference containers (see INSTALL.md, "Docker") and the web demo (server/, web/).
 #
-#   docker compose build
-#   docker compose run --rm stamp            # bash in /workspace (= this repository, read-write)
+# Web demo (inference with polygons and ground plane, controlled from a browser on any PC of the network):
+#   docker compose build                    # stamp:latest (first time ~20-30 min) and the web image
+#   docker compose up -d                    # stamp-api (Flask, GPU) + stamp-web (React + nginx)
+#   http://<this-machine>:9998              # web;  API at http://<this-machine>:5060/api
+#   docker compose logs -f stamp-api        # engine messages (also: docker exec -it stamp-api journalctl -u stamp-api -f)
+#   docker exec -it stamp-api systemctl restart stamp-api   # restart only the API (it runs as a systemd service)
+#
+# Training and tools (profile "train": "docker compose up" does not start it):
+#   docker compose run --rm stamp           # bash in /workspace (= this repository, read-write)
 #   python3.12 tools/train_poly.py data/my_dataset runs/my_model --epochs 30
 #
 # Optional variables (shell or a .env file next to this one):
-#   UID / GID      user inside the container, so files written to the repo belong to you (Linux: `id -u` / `id -g`)
+#   UID / GID      user inside the containers, so files written to the repo belong to you (Linux: `id -u` / `id -g`)
 #   GPU            GPU index or "all" (default 0)
 #   MODELS_CACHE   host folder for downloaded pretrained weights (default ./models/cache)
-#   MEDIA_DIR      host folder with input videos, mounted read-only at /media (default ./media)
+#   HOST_MODELS    host folder with the models, mounted at /hostmodels/stamp (default /demos/models/stamp)
+#   HOST_MEDIA     host folder with videos, images and ground JSONs, mounted read-only at /hostmedia/STAMP
+#                  (default /demos/media/STAMP)
+#   API_PORT       host port of the web API (default 5060)
+#   WEB_PORT       host port of the web (default 9998)
 #
 # Host requirements: NVIDIA driver + NVIDIA Container Toolkit (Linux) or Docker Desktop with the WSL2 backend (Windows).
 
+# Shared by stamp and stamp-api: same image, mounts and GPU.
+x-stamp-base: &stamp-base
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: stamp:latest
+  user: "${UID:-1000}:${GID:-1000}"
+  # Docker's default /dev/shm (64 MB) kills the DataLoader workers with "bus error".
+  shm_size: "16gb"
+  working_dir: /workspace
+  volumes:
+    - ./:/workspace
+    - ${MODELS_CACHE:-./models/cache}:/models_cache
+    - ${HOST_MODELS:-/demos/models/stamp}:/hostmodels/stamp
+    - ${HOST_MEDIA:-/demos/media/STAMP}:/hostmedia/STAMP:ro
+    # X11 for `video_poly.py --show` (Linux hosts only; run `xhost +local:` first).
+    - /tmp/.X11-unix:/tmp/.X11-unix:ro
+  environment:
+    - HOME=/tmp
+    # rf-detr downloads its pretrained weights under $HOME/.roboflow; keep them on the host instead.
+    - RF_HOME=/models_cache/rfdetr
+    - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+    - DISPLAY=${DISPLAY:-}
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            device_ids: ["${GPU:-0}"]
+            capabilities: [gpu]
+
 services:
+  # Training, export and command-line inference (bash).
   stamp:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    image: stamp:latest
-    user: "${UID:-1000}:${GID:-1000}"
-    # Docker's default /dev/shm (64 MB) kills the DataLoader workers with "bus error".
-    shm_size: "16gb"
-    working_dir: /workspace
+    <<: *stamp-base
+    profiles: ["train"]
+    stdin_open: true
+    tty: true
+    command: [bash]
+
+  # Web API: tools/online_poly.py without the window (server/app.py). Models are listed from /hostmodels/stamp,
+  # models/ and runs/; inputs and ground JSONs from /hostmedia/STAMP, media/ and uploads/ (files uploaded from the web).
+  # Like parkedge_v1.0, the API is a systemd service inside the container: deploy/run_docker.sh enables
+  # deploy/api_docker.service (stamp-api.service) and hands PID 1 to systemd, which runs it as UID:GID.
+  stamp-api:
+    <<: *stamp-base
+    container_name: stamp-api
+    # systemd has to be PID 1 and root; the service itself runs as STAMP_UID:STAMP_GID.
+    user: root
+    privileged: true
     volumes:
       - ./:/workspace
       - ${MODELS_CACHE:-./models/cache}:/models_cache
-      - ${MEDIA_DIR:-./media}:/media:ro
-      # X11 for `video_poly.py --show` (Linux hosts only; run `xhost +local:` first).
-      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${HOST_MODELS:-/demos/models/stamp}:/hostmodels/stamp
+      - ${HOST_MEDIA:-/demos/media/STAMP}:/hostmedia/STAMP:ro
+      - ./deploy/api_docker.service:/etc/systemd/system/stamp-api.service:ro
+    ports:
+      - "${API_PORT:-5060}:5002"
     environment:
       - HOME=/tmp
-      # rf-detr downloads its pretrained weights under $HOME/.roboflow; keep them on the host instead.
       - RF_HOME=/models_cache/rfdetr
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
-      - DISPLAY=${DISPLAY:-}
+      - PYTHONUNBUFFERED=1
+      - STAMP_MODEL_DIRS=/hostmodels/stamp:/workspace/models:/workspace/runs
+      - STAMP_MEDIA_DIRS=/hostmedia/STAMP:/workspace/media:/workspace/uploads
+      - STAMP_UPLOAD_DIR=/workspace/uploads
+      # Models uploaded from the web (button next to the model): the host folder HOST_MODELS.
+      - STAMP_MODEL_UPLOAD_DIR=/hostmodels/stamp
+      # 1 = start the last run (server/last_run.json) when the container starts.
+      - STAMP_AUTOSTART=${STAMP_AUTOSTART:-0}
+      # User of the systemd service (deploy/run_docker.sh), so files written to the repo belong to you.
+      - STAMP_UID=${UID:-1000}
+      - STAMP_GID=${GID:-1000}
+    # Local USB cameras (input "0", "1"...): with privileged the host's /dev/video* are already visible.
+    # Enables stamp-api.service and hands PID 1 to systemd (see the script).
+    command: ["bash", "/workspace/deploy/run_docker.sh"]
+    # systemd as PID 1 ignores SIGTERM; it stops cleanly with SIGRTMIN+3. Without this, "docker compose stop/down"
+    # waits 10 s and kills the container with SIGKILL.
+    stop_signal: SIGRTMIN+3
+    # Console of systemd: the service writes there too (journal+console), so "docker compose logs" shows it.
+    tty: true
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: 50m
     deploy:
       resources:
         reservations:
@@ -41,6 +115,22 @@ services:
             - driver: nvidia
               device_ids: ["${GPU:-0}"]
               capabilities: [gpu]
-    stdin_open: true
-    tty: true
-    command: [bash]
+
+  # Web: React app built at start-up from ./web and served by nginx, which proxies /api to stamp-api.
+  stamp-web:
+    container_name: stamp-web
+    image: stamp-web:latest
+    build:
+      context: ./web
+      dockerfile: web.Dockerfile
+    ports:
+      - "${WEB_PORT:-9998}:80"
+    volumes:
+      - ./web:/app
+    command: ["sh", "/app/startup.sh"]
+    depends_on:
+      - stamp-api
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: 50m

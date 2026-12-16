@@ -1,0 +1,32 @@
+[Unit]
+Description=STAMP API (version Docker)
+After=network.target
+
+[Service]
+Type=simple
+# El usuario lo pone deploy/run_docker.sh en stamp-api.service.d/user.conf (UID:GID del host, variables
+# STAMP_UID/STAMP_GID de docker-compose.yaml), para que server/last_run.json, server/devices.json y uploads/
+# queden a tu nombre en el repositorio. Si no se pone, corre como root.
+User=root
+
+# El codigo llega por volumen en /workspace (el repositorio); los modelos en /hostmodels/stamp y los videos e
+# imagenes y los JSON de suelo en /hostmedia/STAMP (ver docker-compose.yaml).
+# systemd no hereda el entorno del contenedor: deploy/run_docker.sh lo vuelca en /etc/default/stamp-api
+# (STAMP_MODEL_DIRS, STAMP_MEDIA_DIRS, RF_HOME, PATH...).
+WorkingDirectory=/workspace
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=-/etc/default/stamp-api
+ExecStart=/usr/bin/python3.12 -u /workspace/server/app.py --host 0.0.0.0 --port 5002
+
+# Al journal (journalctl -u stamp-api dentro del contenedor) y a la consola, que es lo que ve
+# "docker compose logs stamp-api".
+StandardOutput=journal+console
+StandardError=journal+console
+
+Restart=always
+RestartSec=5
+# Al parar, la API libera la GPU y mata gst-launch; si tarda, systemd la mata a los 15 s.
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

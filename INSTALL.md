@@ -14,7 +14,7 @@ Then: [3. Training](#3-training), [4. Export](#4-export-a-trained-model), [5. In
 
 **About rf-detr.** STAMP needs rf-detr with the `RFDETRPoly` models, which is `roboflow/rf-detr` at commit `d5069fc4` plus the 4 patches in `patches/rf-detr/`. Both environments build it automatically:
 - `scripts/setup_rfdetr.{bat,sh}` clones it into `third_party/rf-detr` and applies the patches;
-- the Dockerfile does the same inside the image.
+- the Dockerfile does the same inside the image (where it ends up and how to change it: [2.5](#25-where-the-patched-rf-detr-lives-in-the-image)).
 
 ---
 
@@ -108,7 +108,8 @@ Every command in this guide runs **from the repository root**:
 | `UID`, `GID` | `1000` | User inside the container. On Linux, set them to `$(id -u)` and `$(id -g)` so the files written to the repository belong to you |
 | `GPU` | `0` | GPU index, or `all` |
 | `MODELS_CACHE` | `./models/cache` | Host folder where the pretrained weights are downloaded (`RF_HOME`) |
-| `MEDIA_DIR` | `./media` | Host folder with input videos, mounted read-only at `/media` |
+| `HOST_MODELS` | `/demos/models/stamp` | Host folder with the models, mounted at `/hostmodels/stamp` |
+| `HOST_MEDIA` | `/demos/media/STAMP` | Host folder with videos, images and ground JSONs, mounted read-only at `/hostmedia/STAMP` |
 
 The repository is mounted read-write at `/workspace`, so data, runs and models written there persist on the host.
 
@@ -150,6 +151,41 @@ Differences with Windows:
 - **GStreamer** comes from the system (apt); the `gstreamer\` folder is only for Windows.
 - **DataLoader workers** (`--num-workers 4`) work on Linux. The Windows trainings used `0`.
 - **Live window** (`video_poly.py --show`): needs X11 on a Linux host (run `xhost +local:` first). On Docker Desktop for Windows, write the video and open it afterwards.
+
+### 2.5 Where the patched rf-detr lives in the image
+
+`docker/Dockerfile` builds it during `docker compose build`:
+
+1. It clones `roboflow/rf-detr` into **`/opt/rf-detr`**, at commit `d5069fc4`.
+2. It applies the 4 patches of `patches/rf-detr/` as commits on a branch named `stamp-ground-polygon`.
+3. It installs it with `pip install "/opt/rf-detr[plus,train,onnx]"`. This is a regular install, not an editable one: pip copies the package into Python 3.12's `site-packages`.
+
+The code that runs (in training, `video_poly.py`, `online_poly.py` and the web API `stamp-api`) is that copy in `site-packages`, not `/opt/rf-detr`. To see where it is and which patches it has:
+
+```bash
+docker exec stamp-api python3.12 -c "import rfdetr; print(rfdetr.__file__)"
+docker exec stamp-api git -C /opt/rf-detr log --oneline -5      # the 4 patches, as commits
+```
+
+The patches:
+
+| Patch | Adds |
+|---|---|
+| `0001` | Datasets: option to keep keypoints that fall outside the image |
+| `0002` | `RFDETRPoly`: the ground-footprint polygon head |
+| `0003` | Helpers to draw the polygons (`draw_ground_polygons`, `keypoints_to_polygon_detections`) |
+| `0004` | Size variants: Nano, Small, Medium, Large |
+
+**Changing rf-detr.** Edits made inside the container are lost when it is recreated. Editing `/opt/rf-detr` has no effect anyway, because the install is not editable. `patches/rf-detr/` in the repository is the source of truth:
+
+```bash
+scripts/setup_rfdetr.sh                      # host copy in third_party/rf-detr (same commit + patches)
+# ... edit and commit in third_party/rf-detr ...
+git -C third_party/rf-detr format-patch d5069fc4 -o "$PWD/patches/rf-detr"
+docker compose build                         # rebuilds from the rf-detr layer onwards
+```
+
+Delete the old `.patch` files first if the number or names of the patches change.
 
 ---
 

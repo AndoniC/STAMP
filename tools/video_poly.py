@@ -127,7 +127,8 @@ def gst_tool(name: str) -> str:
     """Path of a GStreamer command-line tool.
 
     Order: the package's ``gstreamer/`` folder (Windows), $GSTREAMER_1_0_ROOT_MSVC_X86_64, PATH (Linux/Docker:
-    ``apt install gstreamer1.0-tools``) and the default Windows install.
+    ``apt install gstreamer1.0-tools gstreamer1.0-plugins-base-apps``, the latter for gst-discoverer-1.0) and the
+    default Windows install.
     """
     # 1) Executable inside the package's GStreamer copy.
     package_exe = GST_PACKAGE_ROOT / "bin" / f"{name}.exe"

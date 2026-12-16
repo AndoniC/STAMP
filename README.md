@@ -63,6 +63,7 @@ Then pick one environment (details in [INSTALL.md](INSTALL.md)):
 |---|---|
 | Windows, portable Python (nothing installed system-wide) | `env\windows\create_package.bat stamp_python` |
 | Docker (Windows with WSL2, or Linux) | `docker compose build` and then `docker compose run --rm stamp` |
+| Web demo in Docker (browser on any PC of the network) | `docker compose build` and then `docker compose up -d`; open `http://<host>:9998` |
 
 Run a trained model on a video. Download the models from the [releases](https://github.com/AndoniC/STAMP/releases) into `models/`, or train your own.
 
@@ -74,6 +75,23 @@ python tools/online_poly.py models/rfdetr_poly_fp16_576.trt rtsp://camera/stream
 ```
 
 `online_poly.py` shows the result in a window instead of writing a video. It reads a video, an image folder, one image, a local camera (`0`) or an RTSP stream. Keys: `S` ground plane, `F1` full screen, `Ctrl+P` panel position, `Space` pause, `ESC` quit. See [INSTALL.md §6.4](INSTALL.md#64-live-window-online_polypy).
+
+### Web demo (`server/` + `web/`)
+
+`docker compose up -d` starts two containers:
+
+- `stamp-api` (port 5060): `server/app.py`, a Flask API around the same engine as `online_poly.py`. It draws the frame on the server (ground plane, polygons, panel) and serves it as MJPEG. As in parkedge_v1.0, it runs as a systemd service inside the container: `deploy/run_docker.sh` enables `deploy/api_docker.service` (`stamp-api.service`) and hands PID 1 to systemd. Restart only the API with `docker exec -it stamp-api systemctl restart stamp-api`. Follow its log with `docker compose logs -f stamp-api` or `docker exec -it stamp-api journalctl -u stamp-api -f`.
+- `stamp-web` (port 9998): a React app served by nginx, which proxies `/api` to `stamp-api`.
+
+From the browser you choose the model, the input and the ground JSON. Models are listed from `/hostmodels/stamp` (host `HOST_MODELS`, default `/demos/models/stamp`), `models/` and `runs/`. Inputs and ground JSONs are listed from `/hostmedia/STAMP` (host `HOST_MEDIA`, default `/demos/media/STAMP`, read-only), `media/` and `uploads/` (files uploaded from the web). The upload button next to the model sends a model (`.pth`, `.pt`, `.onnx`, `.trt`, `.engine`, plus its `.json` if it has one) to `/hostmodels/stamp` (`STAMP_MODEL_UPLOAD_DIR`); it asks before replacing a file with the same name. The input can be a video, an image folder, an image or an RTSP URL. Threshold, NMS, class merge, ground plane on/off, position vectors on/off, panel position, pause and step change while the video runs. The keys are `S` (ground plane), `V` (vectors), `Space`, `N`, `P` and `F`.
+
+Under the video, a timing bar (as in parkedge_v1.0) shows the moving average of each stage. The detector thread covers waiting for the frame, inference and postprocess. The drawing thread covers floor, detections, vectors, panel, resize and JPEG. The two run in parallel, so the frame rate is set by the longer bar.
+
+The server messages panel under the video has the same controls as parkedge_v1.0: filter, auto-scroll, no-focus, pause, select all, copy and clear (clearing also empties the list on the server, `DELETE /api/logs`).
+
+The device selector in the top bar lists other STAMP APIs (`server/devices.json`) and shows which ones are online. CORS is on, so one web can control any of them. `stamp-api` is privileged (systemd needs it), so local USB cameras (`/dev/video*`) are visible without mapping them. Set `UID`/`GID` in `.env`: the service runs with them, so `uploads/` and `server/*.json` belong to you.
+
+For development without Docker, run `python3.12 server/app.py` (port 5002). For the web, run `cd web && npm install && STAMP_DEV_API=http://localhost:5002 npm start` (port 3000).
 
 Use it from Python:
 
@@ -115,6 +133,8 @@ The full workflow (dataset, training, export, inference, video) is in [INSTALL.m
 ```text
 STAMP/
 ├── stamp/                 Python library: post-processing (NMS, class merging), ground-plane homography, YOLOX-Poly
+├── server/                Web API (Flask) around the online_poly.py engine: MJPEG stream, live parameters, devices
+├── web/                   React app for the web demo (built and served by nginx in the stamp-web container)
 ├── tools/                 Command-line tools: train, evaluate, export, predict, video, live window, dataset checks
 │   └── datasets/          DAIR-V2X-I download and conversion to the footprint format
 ├── deploy/                Self-contained inference for other projects (works with the original rf-detr), reference outputs
@@ -144,6 +164,7 @@ STAMP/
 | [docs/yolox_poly.md](docs/yolox_poly.md) | YOLOX-Poly design and training |
 | [docs/deployment.md](docs/deployment.md) | Using the models in another project, raw outputs, runtimes |
 | [docs/results.md](docs/results.md) | Detailed results and speed |
+| [ERRORS.md](ERRORS.md) | Known errors and their fixes (Docker build, web demo, …), in Spanish |
 
 ## Citation
 

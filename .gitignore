@@ -51,3 +51,11 @@ paper/*.toc
 .DS_Store
 Thumbs.db
 .env
+
+# Web demo (server/, web/): per-machine state and uploads
+server/devices.json
+server/last_run.json
+server/*.json.tmp
+uploads/
+web/node_modules/
+web/build/

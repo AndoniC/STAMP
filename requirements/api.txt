@@ -1,0 +1,4 @@
+# Web API (server/app.py): installed in its own layer near the end of docker/Dockerfile, so adding it does not
+# rebuild torch, rf-detr or onnxruntime.
+flask>=3.0,<4
+flask-cors>=4.0

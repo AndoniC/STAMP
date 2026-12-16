@@ -10,7 +10,9 @@
 #   5. GStreamer (gst-launch-1.0 for tools/video_poly.py, x264 included) + PyGObject
 #   6. roboflow/rf-detr d5069fc4 + patches/rf-detr (RFDETRPoly) instead of the PyPI rfdetr
 #   7. onnxruntime-gpu instead of onnxruntime (ONNX on the GPU)
-#   8. STAMP itself (stamp/, tools/, deploy/) in /app, installed with --no-deps
+#   8. Flask + flask-cors for the web API (requirements/api.txt, server/app.py)
+#   9. systemd: stamp-api runs the API as a service (deploy/api_docker.service, deploy/run_docker.sh)
+#  10. STAMP itself (stamp/, tools/, deploy/) in /app, installed with --no-deps
 #
 # Build from the repository root:  docker compose build   (or: docker build -f docker/Dockerfile .)
 # .dockerignore only lets requirements/, docker/, patches/, pyproject.toml, stamp/, tools/ and deploy/ through.
@@ -73,8 +75,8 @@ RUN git clone https://github.com/Megvii-BaseDetection/YOLOX.git /tmp/YOLOX \
     && rm -rf /tmp/YOLOX
 
 # ── GStreamer + PyGObject ─────────────────────────────────────────────────────
-# tools/video_poly.py only needs gst-launch-1.0 / gst-discoverer-1.0 (gstreamer1.0-tools): it runs them as
-# subprocesses and passes raw frames over stdin/stdout. x264enc is in plugins-ugly; software H.264/H.265 decoding
+# tools/video_poly.py only needs gst-launch-1.0 (gstreamer1.0-tools) and gst-discoverer-1.0 (gstreamer1.0-plugins-base-apps:
+# it is not in -tools). It runs them as subprocesses and passes raw frames over stdin/stdout. x264enc is in plugins-ugly; software H.264/H.265 decoding
 # is in libav. PyGObject is kept for scripts that use the Python API (gi).
 # Separate layer near the end so the torch cache is not invalidated.
 # python3-gi from apt is for the system Python (3.10), not 3.12, so PyGObject
@@ -83,6 +85,7 @@ RUN git clone https://github.com/Megvii-BaseDetection/YOLOX.git /tmp/YOLOX \
 # in /usr/lib/python3/dist-packages, treats it as installed and builds nothing.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gstreamer1.0-tools \
+        gstreamer1.0-plugins-base-apps \
         gstreamer1.0-plugins-base \
         gstreamer1.0-plugins-good \
         gstreamer1.0-plugins-bad \
@@ -121,7 +124,23 @@ COPY requirements/onnxruntime-gpu.txt /tmp/requirements_onnxruntime_gpu.txt
 RUN python3.12 -m pip uninstall -y onnxruntime \
     && python3.12 -m pip install --no-cache-dir --no-deps -r /tmp/requirements_onnxruntime_gpu.txt \
     && python3.12 -c "import onnxruntime as o; p = o.get_available_providers(); print(o.__version__, p); assert 'CUDAExecutionProvider' in p" \
-    && gst-inspect-1.0 x264enc > /dev/null && gst-inspect-1.0 mp4mux > /dev/null && echo "GStreamer x264enc/mp4mux OK"
+    && gst-inspect-1.0 x264enc > /dev/null && gst-inspect-1.0 mp4mux > /dev/null && command -v gst-discoverer-1.0 > /dev/null \
+    && echo "GStreamer x264enc/mp4mux/gst-discoverer OK"
+
+# ── Web API (server/app.py: Flask) ───────────────────────────────────────────
+# Own layer after the heavy ones: changing requirements/api.txt only rebuilds from here.
+# Flask needs blinker>=1.9, but apt left blinker 1.4 in /usr/lib/python3/dist-packages (distutils-installed, so pip
+# fails with "Cannot uninstall blinker 1.4"). --ignore-installed installs the new one over it without uninstalling.
+COPY requirements/api.txt /tmp/requirements_api.txt
+RUN python3.12 -m pip install --no-cache-dir --ignore-installed "blinker>=1.9" \
+    && python3.12 -m pip install --no-cache-dir -r /tmp/requirements_api.txt -c /tmp/constraints.txt \
+    && python3.12 -c "import flask, flask_cors; print('Flask', flask.__version__, 'OK')"
+
+# ── systemd (stamp-api) ──────────────────────────────────────────────────────
+# stamp-api starts with deploy/run_docker.sh, which enables deploy/api_docker.service (mounted by docker-compose.yaml)
+# and hands PID 1 to systemd, as parkedge_v1.0 does. No USER/CMD here: systemd has to run as root.
+RUN apt-get update && apt-get install -y --no-install-recommends systemd \
+    && rm -rf /var/lib/apt/lists/*
 
 # ── STAMP ─────────────────────────────────────────────────────────────────────
 # Copy of the code in /app (stamp/ installed with --no-deps: its dependencies are already in place). docker-compose.yaml
