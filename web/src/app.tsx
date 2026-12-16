@@ -69,11 +69,11 @@ const DeviceView = () => {
                     <span className="status-message" title={status?.message}>
                         {reachable && (status?.state === 'loading' || status?.state === 'error') ? status.message : ''}
                     </span>
-                    <span className="keys-help">S suelo · V vectores · Espacio pausa · N siguiente · P panel · F pantalla completa</span>
+                    <span className="keys-help">S suelo · V vectores · Espacio pausa · N siguiente · P panel · F pantalla completa · Ctrl+rueda zoom</span>
                 </div>
+                <Logs />
                 <Viewer status={status} reachable={reachable} />
                 <TimingBar status={status} />
-                <Logs />
             </div>
             <aside className="side-column">
                 <RunPanel status={status} onChange={refresh} />

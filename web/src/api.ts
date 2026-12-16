@@ -51,6 +51,7 @@ export type Status = {
         infer_ms: number; mean_infer_ms: number; model_fps: number; total_fps: number; shown: number; dropped: number;
     };
     timings: Timings;
+    gpu: GpuInfo[];
     viewers: number;
     started_at: number | null;
     jpeg_seq: number;
@@ -58,6 +59,14 @@ export type Status = {
 
 // Medias móviles (últimos 30 frames) de cada etapa, en ms. drawing = alguien mira el stream (si no, no se dibuja).
 export type Timings = { stages: { key: string; ms: number }[]; frame_ms: number; drawing: boolean };
+
+// Lectura de nvidia-smi (server/gpu.py), cada 2 s. throttle: motivos por los que la GPU está bajando el reloj.
+export type GpuInfo = {
+    index: number; name: string; temperature: number | null; sm_clock: number | null; sm_clock_max: number | null;
+    utilization: number | null; power: number | null; power_limit: number | null;
+    memory_used: number | null; memory_total: number | null; throttle: string[];
+    temp_max_operating?: number; temp_slowdown?: number; temp_shutdown?: number;
+};
 
 export type FileEntry = { path: string; name: string; kind: string; size: number; mtime: number; root: string; images?: number };
 
@@ -118,6 +127,7 @@ export const api = {
     logs: (since: number) => request<{ session: string; logs: LogEntry[] }>('GET', `/logs?since=${since}`),
     clearLogs: () => request<{ ok: boolean }>('DELETE', '/logs'),
     streamUrl: (token: number) => `${apiUrl()}/stream?t=${token}`,
+    downloadUrl: (path: string) => `${apiUrl()}/download?path=${encodeURIComponent(path)}`,
     snapshotUrl: () => `${apiUrl()}/snapshot?t=${Date.now()}`,
     upload: async (file: File): Promise<{ path: string; name: string }> => {
         const form = new FormData();

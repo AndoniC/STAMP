@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { FiPlay, FiSquare, FiUpload, FiRefreshCw, FiCpu } from 'react-icons/fi';
+import { FiPlay, FiSquare, FiUpload, FiDownload, FiRefreshCw, FiCpu } from 'react-icons/fi';
 import { api, DEFAULT_CONFIG, FileEntry, Files, RunConfig, Status, UploadExistsError } from '../api';
 
 // Configuración de la ejecución: lo que necesita reiniciar el motor (modelo, entrada, suelo, dispositivo...).
@@ -14,6 +14,20 @@ function shortPath(entry: FileEntry): string {
     const root = entry.root.endsWith('/') ? entry.root : entry.root + '/';
     return entry.path.startsWith(root) ? entry.path.slice(root.length) : entry.path;
 }
+
+// Descarga del fichero seleccionado (GET /api/download): un enlace normal, así el navegador muestra su progreso.
+// Solo se puede descargar lo que está en las carpetas que lista la API, así que con una ruta escrita a mano que no
+// esté en la lista el botón queda desactivado.
+const DownloadButton = ({ path, known, title }: { path: string; known: boolean; title: string }) =>
+    path && known ? (
+        <a className="icon-btn" href={api.downloadUrl(path)} download title={title}>
+            <FiDownload aria-hidden="true" />
+        </a>
+    ) : (
+        <button type="button" className="icon-btn" disabled title={path ? 'Solo se pueden descargar ficheros de la lista' : title}>
+            <FiDownload aria-hidden="true" />
+        </button>
+    );
 
 function sizeLabel(bytes: number): string {
     if (bytes > 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
@@ -201,6 +215,8 @@ export const RunPanel = ({ status, onChange }: Props) => {
                     </button>
                     <input ref={modelFile} type="file" hidden multiple accept=".pth,.pt,.onnx,.trt,.engine,.json"
                            onChange={e => uploadModel(e.target.files)} />
+                    <DownloadButton path={cfg.model} known={!!files?.models.some(f => f.path === cfg.model)}
+                                    title="Descargar el modelo seleccionado (un .trt o un ONNX de YOLOX va en un .zip con sus .json)" />
                 </div>
                 {files && files.models.length === 0 && !manualModel && (
                     <div className="hint">No hay modelos en {files.model_dirs.join(', ')}</div>
@@ -266,6 +282,8 @@ export const RunPanel = ({ status, onChange }: Props) => {
                     </button>
                     <input ref={groundFile} type="file" hidden accept=".json,application/json"
                            onChange={e => upload(e.target.files?.[0], 'ground')} />
+                    <DownloadButton path={cfg.ground} known={!!files?.grounds.some(f => f.path === cfg.ground)}
+                                    title="Descargar el JSON del suelo seleccionado" />
                 </div>
             </div>
 
