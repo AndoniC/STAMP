@@ -74,6 +74,7 @@ The four forms in detail:
 - **Camera with height and angles:**
   - All three angles default to 0.
   - `tilt`, `roll` and `yaw` can also be top-level keys instead of being inside `angles`.
+  - `pitch` is a synonym of `tilt`, and `pan` of `yaw` (useful for files saved by ParkEdge or other tools).
 
 ### Angle conventions (camera with height and angles)
 

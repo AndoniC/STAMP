@@ -664,8 +664,8 @@ The JSON can take one of three forms. Lengths are in cm, unless `"units": "m"` o
 ```
 
 With all angles at 0, the camera is level and looks along +Y. X points to its right and Z up.
-- `tilt` **negative looks down**.
-- `yaw` positive turns the camera towards +X.
+- `tilt` **negative looks down**. `pitch` is accepted as a synonym.
+- `yaw` positive turns the camera towards +X. `pan` is accepted as a synonym.
 - `roll` positive turns the camera clockwise around its optical axis, as seen from behind it.
 
 **Optional keys, in every form**

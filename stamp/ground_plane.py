@@ -10,8 +10,8 @@ three ways (lengths in centimetres unless ``"units"`` says otherwise: ``"cm"``, 
 
    World axes with all angles at 0: X to the right of the camera, Y forward (horizontal), Z up.
 
-   - ``tilt``: rotation about X, degrees. **Negative looks down.**
-   - ``yaw``: pan, degrees. Positive turns the camera towards +X (to the right).
+   - ``tilt`` (or ``pitch``): rotation about X, degrees. **Negative looks down.**
+   - ``yaw`` (or ``pan``): degrees. Positive turns the camera towards +X (to the right).
    - ``roll``: about the optical axis, degrees. Positive turns the camera clockwise as seen from behind it.
 
    ``"R"`` (3x3, world to camera) and ``"t"`` (3) can replace ``height`` and ``angles``. ``"ground_z"`` then
@@ -127,6 +127,15 @@ def _xy(value) -> tuple[float, float]:
         return float(value.get("x", 0.0)), float(value.get("y", 0.0))
     x, y = value
     return float(x), float(y)
+
+
+def _angle(angles: dict, cfg: dict, *names: str) -> float:
+    """First of ``names`` (synonyms) found in ``angles``, then at the top level of ``cfg``; 0 if none."""
+    for source in (angles, cfg):
+        for name in names:
+            if source.get(name) is not None:
+                return float(source[name])
+    return 0.0
 
 
 def _rot_x(a: float) -> np.ndarray:
@@ -286,10 +295,10 @@ class GroundPlane:
             H = extrinsic_homography(K, R, t, float(cfg.get("ground_z", 0.0)) * unit)
             source = "K + R|t"
         elif K is not None and "height" in cfg:
-            angles = cfg.get("angles", {})
-            tilt = float(angles.get("tilt", cfg.get("tilt", 0.0)))
-            yaw = float(angles.get("yaw", cfg.get("yaw", 0.0)))
-            roll = float(angles.get("roll", cfg.get("roll", 0.0)))
+            angles = cfg.get("angles") or {}
+            tilt = _angle(angles, cfg, "tilt", "pitch")
+            yaw = _angle(angles, cfg, "yaw", "pan")
+            roll = _angle(angles, cfg, "roll")
             H = camera_homography(K, float(cfg["height"]) * unit, tilt, yaw, roll)
             source = f"camera h={float(cfg['height']) * unit:.0f} cm tilt={tilt:g} yaw={yaw:g} roll={roll:g}"
         else:
