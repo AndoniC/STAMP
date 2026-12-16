@@ -178,8 +178,42 @@ button, input, select { font: inherit; }
     font-size: 1rem;
 
     &:hover { background: $blue; }
+    &:disabled { opacity: 0.4; cursor: default; &:hover { background: rgba(15, 23, 42, 0.75); } }
+    &.is-recording { background: #dc2626; animation: rec-pulse 1.2s ease-in-out infinite; }
+    &.is-recording:hover { background: #b91c1c; }
   }
 }
+
+// Grabando: los botones no se ocultan y arriba a la izquierda se ve el tiempo.
+.viewer:has(.is-recording) .viewer-tools { opacity: 1; }
+
+.viewer-rec {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+
+  &::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ef4444;
+    animation: rec-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes rec-pulse { 50% { opacity: 0.55; } }
 
 .spinner {
   width: 22px;
