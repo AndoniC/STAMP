@@ -472,14 +472,17 @@ class GroundPlane:
         colour, keep, alpha = self._layer
         return cv2.blendLinear(image, colour, keep, alpha)
 
-    def draw_floor(self, image: np.ndarray, scale: float) -> np.ndarray:
-        """Everything that belongs to the ground, on a copy of image: grid, horizon, vanishing points, axes, marks.
+    def draw_floor(self, image: np.ndarray, scale: float, axes: bool = True) -> np.ndarray:
+        """Everything that belongs to the ground, on a copy of image: grid, horizon, vanishing points, distance
+        marks and, with ``axes``, the coordinate system on top (:meth:`draw_axes`).
 
         Draw it first, then the detections, then :meth:`draw_vectors` on top.
         """
         out = self.draw_grid(image)
         self.draw_horizon(out, scale * 0.8)
-        self.draw_axes(out, scale)
+        self.draw_ticks(out, scale)
+        if axes:
+            self.draw_axes(out, scale)
         return out
 
     # ------------------------------------------------------------------------------ horizon, vanishing points
@@ -549,7 +552,8 @@ class GroundPlane:
             draw_aligned_text(image, label, p, q, colour, scale, force)
 
     def draw_axes(self, image: np.ndarray, scale: float) -> None:
-        """X axis (red) and Y axis (green) from the origin, ``axes`` cm long."""
+        """Coordinate system, in place: X (red) and Y (green) arrows from the origin, ``axes`` cm long, and their
+        "x 100 cm" / "y 100 cm" labels. The distance marks are part of :meth:`draw_floor`."""
         n = self.axes
         self._vector(image, (0, 0), (n, 0), X_AXIS, 4, scale, arrow=True)
         self._vector(image, (0, 0), (0, n), Y_AXIS, 4, scale, arrow=True)
@@ -560,7 +564,6 @@ class GroundPlane:
         ):
             if vis and 0 <= tip[0] < self.width and 0 <= tip[1] < self.height:
                 _outlined_text(image, text, (int(tip[0] + du), int(tip[1] + dv)), colour, scale)
-        self.draw_ticks(image, scale)
 
     @staticmethod
     def _tick_text(value: float, step: float) -> str:

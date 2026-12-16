@@ -4,7 +4,7 @@ Same model, readers, postprocess, panel and ground drawing as tools/online_poly.
 from there). Instead of cv2.imshow, the annotated frame is kept as the latest JPEG for the MJPEG stream, and the
 view keys become parameters that the API changes while running:
 
-    live (no restart)      threshold, nms, merge, show_ground, show_vectors, panel, paused, step, jpeg_quality, max_width
+    live (no restart)      threshold, nms, merge, show_ground, show_axes, show_vectors, panel, paused, step, jpeg_quality, max_width
     run (restart)          model, input, ground, device, precision, reader, fps, no_sync, camera_size, loop, ...
 
 Threads:
@@ -92,7 +92,8 @@ class LiveParams:
     threshold: float = 0.4
     nms: float = vp.DEFAULT_NMS_IOU  # class-agnostic NMS IoU; >= 1 = off
     merge: str = "auto"  # "auto" = van=car when the model has both; "none" = off; or "a=b,c=d"
-    show_ground: bool = True  # metric grid, horizon and axes (needs a ground JSON)
+    show_ground: bool = True  # metric grid, horizon and distance marks (needs a ground JSON)
+    show_axes: bool = True  # coordinate system: X/Y arrows and their labels (needs a ground JSON)
     show_vectors: bool = True  # per-object position vectors in cm (needs a ground JSON)
     panel: str = "top"
     panel_size: int = 0  # 0 = automatic
@@ -584,9 +585,10 @@ class Engine:
         scale = params.font_scale or max(0.5, min(1.2, source.height / 1080 * 0.85))
         ground = self.ground
         show_ground = params.show_ground and ground is not None
+        show_axes = params.show_axes and ground is not None
         show_vectors = params.show_vectors and ground is not None
-        # Same order as video_poly: floor (grid, horizon, axes), detections, then position vectors. Bold detections
-        # whenever something of the ground is drawn, so they stand out from the grid and the vectors.
+        # Same order as video_poly: floor (grid, horizon, marks), coordinate system, detections, then position
+        # vectors. Bold detections whenever something of the ground is drawn, so they stand out from it.
         timings = self.timings
         tic = time.perf_counter()
 
@@ -596,9 +598,13 @@ class Engine:
             timings.add(key, now - tic)
             tic = now
 
-        image = ground.draw_floor(frame.image, scale) if show_ground else frame.image
+        image = ground.draw_floor(frame.image, scale, axes=False) if show_ground else frame.image
+        if show_axes:
+            if image is frame.image:
+                image = image.copy()  # draw_axes draws in place
+            ground.draw_axes(image, scale)
         lap("floor")
-        annotated = vp.draw_detections(image, detections, bold=show_ground or show_vectors)
+        annotated = vp.draw_detections(image, detections, bold=show_ground or show_axes or show_vectors)
         lap("detections")
         if show_vectors:
             annotated = ground.draw_vectors(annotated, detections, scale, vp.class_colours(detections))
@@ -609,6 +615,7 @@ class Engine:
             lines = vp.panel_lines(self.model, source, frame, detections, self.stats, params.threshold)
             if ground is not None:
                 lines.append(("Ground", "on" if params.show_ground else "off", None))
+                lines.append(("Axes", "on" if params.show_axes else "off", None))
                 lines.append(("Vectors", "on" if params.show_vectors else "off", None))
             canvas = vp.compose(annotated, lines, params.panel, params.panel_size or None, scale)
         lap("panel")

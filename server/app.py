@@ -8,7 +8,7 @@ Endpoints (all under /api; CORS on, so a web served by another machine can contr
     POST /start      {run config}      load the model (kept if unchanged) and open the input; optional "params"
     POST /stop                         stop the run (the model stays loaded)
     POST /unload                       stop and free the model
-    POST /params     {live params}     threshold, nms, merge, show_ground, show_vectors, panel, paused, jpeg_quality, max_width...
+    POST /params     {live params}     threshold, nms, merge, show_ground, show_axes, show_vectors, panel, paused, jpeg_quality, max_width...
     POST /step                         next frame while paused (files and folders)
     GET  /stream                       MJPEG of the annotated frames (<img src=".../api/stream">)
     GET  /snapshot                     the last annotated frame as one JPEG

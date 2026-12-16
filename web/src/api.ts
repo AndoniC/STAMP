@@ -22,6 +22,7 @@ export type LiveParams = {
     nms: number;
     merge: string;
     show_ground: boolean;
+    show_axes: boolean;
     show_vectors: boolean;
     panel: 'top' | 'left' | 'overlay' | 'none';
     panel_size: number;

@@ -19,7 +19,7 @@ function loadStoredDevice(): string | null {
 
 // Teclas como en online_poly.py: S suelo, Espacio pausa, N siguiente, P panel (Ctrl+P es imprimir en el
 // navegador), F pantalla completa (F1 es la ayuda del navegador).
-const KEYS: Record<string, string> = { s: 'ground', v: 'vectors', ' ': 'pause', n: 'step', p: 'panel' };
+const KEYS: Record<string, string> = { s: 'ground', c: 'axes', v: 'vectors', ' ': 'pause', n: 'step', p: 'panel' };
 
 // Panel de un dispositivo: se vuelve a montar entero (key) al cambiar de dispositivo.
 const DeviceView = () => {
@@ -69,7 +69,7 @@ const DeviceView = () => {
                     <span className="status-message" title={status?.message}>
                         {reachable && (status?.state === 'loading' || status?.state === 'error') ? status.message : ''}
                     </span>
-                    <span className="keys-help">S suelo · V vectores · Espacio pausa · N siguiente · P panel · F pantalla completa · Ctrl+rueda zoom</span>
+                    <span className="keys-help">S suelo · C coordenadas · V vectores · Espacio pausa · N siguiente · P panel · F pantalla completa · Ctrl+rueda zoom</span>
                 </div>
                 <Logs />
                 <Viewer status={status} reachable={reachable} />

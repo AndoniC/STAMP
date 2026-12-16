@@ -76,6 +76,7 @@ export const LivePanel = ({ status, onStatus }: Props) => {
             const key = (e as CustomEvent<string>).detail;
             if (!params || !status) return;
             if (key === 'ground' && status.has_ground) change({ show_ground: !params.show_ground }, true);
+            if (key === 'axes' && status.has_ground) change({ show_axes: !params.show_axes }, true);
             if (key === 'vectors' && status.has_ground) change({ show_vectors: !params.show_vectors }, true);
             if (key === 'pause') change({ paused: !params.paused }, true);
             if (key === 'panel') {
@@ -164,12 +165,20 @@ export const LivePanel = ({ status, onStatus }: Props) => {
 
             <div className="field">
                 <label className={`switch ${!status.has_ground ? 'disabled' : ''}`}
-                       title={status.has_ground ? 'Rejilla métrica, horizonte y ejes (S)' : 'Sin JSON de suelo en esta ejecución'}>
+                       title={status.has_ground ? 'Rejilla métrica, horizonte y marcas de distancia (S)' : 'Sin JSON de suelo en esta ejecución'}>
                     <input type="checkbox" checked={params.show_ground && status.has_ground}
                            disabled={!status.has_ground}
                            onChange={e => change({ show_ground: e.target.checked }, true)} />
                     <span className="switch-track" aria-hidden="true" />
                     Plano del suelo (S)
+                </label>
+                <label className={`switch ${!status.has_ground ? 'disabled' : ''}`}
+                       title={status.has_ground ? 'Flechas de los ejes X e Y con sus textos, sobre la rejilla (C)' : 'Sin JSON de suelo en esta ejecución'}>
+                    <input type="checkbox" checked={params.show_axes && status.has_ground}
+                           disabled={!status.has_ground}
+                           onChange={e => change({ show_axes: e.target.checked }, true)} />
+                    <span className="switch-track" aria-hidden="true" />
+                    Sistema de coordenadas (C)
                 </label>
                 <label className={`switch ${!status.has_ground ? 'disabled' : ''}`}
                        title={status.has_ground ? 'Vectores de posición de cada objeto, en cm (V)' : 'Sin JSON de suelo en esta ejecución'}>
