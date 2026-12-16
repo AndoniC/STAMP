@@ -663,3 +663,44 @@ FORCE=1 tools/make_videos.sh media/video.mp4 models models/videos
 ```
 
 The `.trt` files built on Windows do not run in Docker: export them inside the container first.
+
+### 6.4 Live window: `online_poly.py`
+
+`tools/online_poly.py` runs the same model, postprocess, panel and ground drawing as `video_poly.py` (it imports them from there), but shows the frames in a window instead of writing a video.
+
+```powershell
+& $PY tools\online_poly.py MODEL INPUT [options]
+
+# Examples
+& $PY tools\online_poly.py models\rfdetr_poly_fp16_576.trt media\video.mp4 --ground media\video.json
+& $PY tools\online_poly.py models\rfdetr_poly_fp16_576.trt data\images\              # folder, 10 images/s (--fps)
+& $PY tools\online_poly.py models\rfdetr_poly_fp16_576.trt data\images\frame_0001.jpg
+& $PY tools\online_poly.py models\rfdetr_nano_fp16_384.onnx 0 --camera-size 1280x720  # local camera 0
+& $PY tools\online_poly.py models\rfdetr_poly_fp16_576.trt rtsp://user:pass@192.168.1.10/stream1 --fullscreen
+```
+
+| INPUT | What it does |
+|---|---|
+| video file | Played at its own frame rate. `--no-sync` plays it as fast as possible. |
+| image folder | Shown at `--fps` (10 by default). |
+| one image | Stays on screen until ESC; the keys still work. |
+| `0`, `1`, … | Local camera (DirectShow on Windows). `--camera-size WxH` asks the camera for that size. |
+| `rtsp://`, `rtsps://`, `rtmp://`, `udp://`, `srt://`, `http://` | Network stream (GStreamer; `--reader opencv` uses FFmpeg through OpenCV instead). |
+
+Keys (window focused):
+
+| Key | Action |
+|---|---|
+| `S` | Show / hide the ground plane (needs `--ground`). |
+| `F1` | Full screen on / off. `--fullscreen` starts in full screen. |
+| `Ctrl+P` | Move the panel: top → left → overlay → top. `--info` sets the first position. |
+| `Space` | Pause / resume. While paused, `N` shows the next frame (files and folders). |
+| `ESC` | Quit. Closing the window also quits. |
+
+How it works:
+- **Threads:** inference runs in a background thread. Drawing and display stay in the main thread, because OpenCV windows must. With the 2688×1512 test video, the TensorRT FP16 576 model and the ground plane, this raised the shown rate from 5.8 to 9.9 FPS on an RTX 3060. Drawing costs about 55 ms per frame at that size: floor 11 ms, detections 22 ms, vectors 14 ms, panel 6 ms.
+- **Live sources** (cameras and streams): a reader thread keeps only the newest frame, and the inference thread keeps only its newest result. When the model is slower than the camera, old frames are dropped, so the delay does not grow. The console prints how many frames were dropped.
+- **Files and folders** are never skipped. While paused, the reader waits.
+- **Window:** resizable. The frame is letterboxed into the window and keeps its aspect ratio. The window first opens at up to 90 % of the screen. The pause label is drawn on the image, so pausing does not change the window size.
+- **Panel:** with `--ground` it has an extra `Ground: on/off` line. The colours follow `video_poly.py`: the ground palette whenever `--ground` is given.
+- **Docker / Linux:** needs a display (X11). See the note about `video_poly.py --show` in section 2.4.

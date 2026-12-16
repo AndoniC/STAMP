@@ -70,7 +70,10 @@ Run a trained model on a video. Download the models from the [releases](https://
 python tools/video_poly.py models/rfdetr_poly_fp16_768.trt input.mp4 output.mp4 --info top
 python tools/video_poly.py models/yolox_s_fp32_576x1024.onnx input.mp4 output.mp4 --device cpu
 python tools/video_poly.py models/rfdetr_poly_fp16_768.trt input.mp4 output.mp4 --ground calib.json   # metric ground plane
+python tools/online_poly.py models/rfdetr_poly_fp16_576.trt rtsp://camera/stream --ground calib.json  # live window
 ```
+
+`online_poly.py` shows the result in a window instead of writing a video. It reads a video, an image folder, one image, a local camera (`0`) or an RTSP stream. Keys: `S` ground plane, `F1` full screen, `Ctrl+P` panel position, `Space` pause, `ESC` quit. See [INSTALL.md §6.4](INSTALL.md#64-live-window-online_polypy).
 
 Use it from Python:
 
@@ -112,7 +115,7 @@ The full workflow (dataset, training, export, inference, video) is in [INSTALL.m
 ```text
 STAMP/
 ├── stamp/                 Python library: post-processing (NMS, class merging), ground-plane homography, YOLOX-Poly
-├── tools/                 Command-line tools: train, evaluate, export, predict, video, dataset checks
+├── tools/                 Command-line tools: train, evaluate, export, predict, video, live window, dataset checks
 │   └── datasets/          DAIR-V2X-I download and conversion to the footprint format
 ├── deploy/                Self-contained inference for other projects (works with the original rf-detr), reference outputs
 ├── patches/rf-detr/       The 4 patches that add RFDETRPoly to roboflow/rf-detr (base commit d5069fc4)
