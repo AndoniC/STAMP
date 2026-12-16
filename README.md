@@ -164,6 +164,7 @@ STAMP/
 | [docs/yolox_poly.md](docs/yolox_poly.md) | YOLOX-Poly design and training |
 | [docs/deployment.md](docs/deployment.md) | Using the models in another project, raw outputs, runtimes |
 | [docs/results.md](docs/results.md) | Detailed results and speed |
+| [MODELS.md](MODELS.md) | Everything about the models: upstream repos and checkpoints, rf-detr patches and YOLOX subclasses, formats and precisions, size variants, class names |
 | [ERRORS.md](ERRORS.md) | Known errors and their fixes (Docker build, web demo, …), in Spanish |
 
 ## Citation

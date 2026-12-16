@@ -4,6 +4,8 @@ Exported models live here. They are **not versioned** (they are 40–160 MB each
 [GitHub releases](https://github.com/AndoniC/STAMP/releases) or export your own with `tools/export_poly.py` and
 `tools/export_yolox_poly.py` (see [INSTALL.md](../INSTALL.md#4-export-a-trained-model)).
 
+Formats, precisions, size variants and where class names come from: [MODELS.md](../MODELS.md).
+
 Naming: `<model>_<subtype>_<precision>_<input>.<ext>`
 
 | File | Model | Runtime |
