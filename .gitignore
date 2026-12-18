@@ -23,6 +23,7 @@ third_party/
 data/
 runs/
 media/
+tmp/
 models/*
 !models/README.md
 *.pth

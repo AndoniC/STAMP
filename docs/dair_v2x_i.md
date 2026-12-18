@@ -54,7 +54,7 @@ python tools/check_annotations.py data/dair_v2x_i_fine/train runs/check_dair --l
 
 | Option | Purpose |
 |---|---|
-| `--classes fine\|person_vehicle` | 7 classes (default), or 2 (person, vehicle) |
+| `--classes fine\|fine_merged\|person_vehicle` | 7 classes (default); `fine_merged`: 6, with Van -> `car` (the `van=car` merge done at training time); or 2 (person, vehicle) |
 | `--limit N` | First N images of each split |
 | `--copy` | Copy the images instead of hard-linking them |
 | `--max-corner-ratio R` | Threshold of the `v=0` rule (default 3) |

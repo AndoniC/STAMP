@@ -47,6 +47,6 @@ From epoch 40 to 85 it barely moves. The jump comes in the last 15 epochs withou
 
 ## Export and deployment
 
-`tools/export_yolox_poly.py` writes an ONNX (opset 17, fixed input) with the box and corner decoding inside the graph; NMS stays outside. The metadata goes inside the ONNX and in a `.json` next to it.
+`tools/export_yolox_poly.py` writes an ONNX (opset 17, fixed input) with the box and corner decoding inside the graph; NMS stays outside. The metadata goes inside the ONNX and in a `.json` next to it. `--fp16` writes an FP16 network with float32 input, output and decoding (half the size, same detections; see INSTALL.md §4.2).
 
 `deploy/yolox_poly_onnx.py` runs it with numpy, OpenCV and onnxruntime only. For any other runtime, use its `preprocess()` and `decode()` functions.

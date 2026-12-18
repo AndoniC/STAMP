@@ -35,7 +35,12 @@ def parse_merge(text: str | None) -> dict[str, str]:
 
 
 def merge_ids(class_names: list[str], mapping: dict[str, str]) -> np.ndarray:
-    """Lookup table: class id -> id after merging (unchanged when the class is not merged)."""
+    """Lookup table: class id -> id after merging (unchanged when the class is not merged).
+
+    A pair whose source class is missing but whose target exists is skipped: the model was trained with those
+    classes already merged (e.g. ``van=car`` on a model without ``van``).
+    """
+    mapping = {s: t for s, t in mapping.items() if s in class_names or t not in class_names}
     unknown = [name for pair in mapping.items() for name in pair if name not in class_names]
     if unknown:
         raise ValueError(f"Unknown classes in --merge: {unknown}. The model has: {class_names}")

@@ -141,6 +141,7 @@ rf-detr is trained without NMS, but in practice it returns the same object more 
 2. **Class merging.**
    - `van=car` is the default: the model often confuses vans with cars, and in video the label flickers.
    - `motorcycle=bicycle` is optional.
+   - `merge_ids` skips a pair whose source class is missing but whose target exists: a model trained with the classes already merged (`--classes fine_merged`) works with the default `van=car`.
 3. **Class-agnostic greedy NMS**, IoU 0.7.
 4. **Containment.** Drop a box if at least 90 % of its area lies inside a higher-scoring box **of the same class**. This removes partial duplicates, such as a pedestrian's legs.
 

@@ -445,6 +445,9 @@ Design details are in [docs/yolox_poly.md](docs/yolox_poly.md).
 - **Graph:** the box and corner decoding are inside the graph; NMS runs outside, in Python.
 - **Metadata:** a `.json` with the same name is written next to the `.onnx` and must go with it.
 - **Check:** `--check-image` compares ONNX Runtime with PyTorch on that image.
+- **FP16:** `--fp16` exports the network in half precision (traced on CUDA when available), at half the size.
+  - Input, output and the decoding to pixels stay float32, so every runtime that loads the FP32 model loads it unchanged; the metadata says `"precision": "fp16"`.
+  - Tested against the FP32 ONNX on 100 test images (7-class YOLOX-S): same detections and classes, 0.03 px median box difference and 0.02 px corner difference; 19.9 vs 39.5 MB; 22 vs 36 ms per image with ONNX Runtime CUDA on an RTX 3060.
 
 ### 4.3 Naming convention
 
@@ -599,7 +602,7 @@ Plain RF-DETR box detectors are accepted too; they are drawn without a polygon.
 | `--info top\|left\|overlay` | `top` | Panel position: above the image, on the left, or over the image |
 | `--threshold` | 0.4 | Score threshold |
 | `--nms IOU` | 0.7 | Class-agnostic NMS against duplicates; `--nms 1` or `--all-classes` turn it off |
-| `--merge` | `van=car` | Class merging; `none` turns it off; `van=car,motorcycle=bicycle` also merges two-wheelers |
+| `--merge` | `van=car` | Class merging; `none` turns it off; `van=car,motorcycle=bicycle` also merges two-wheelers. A pair whose source class the model does not have (a model trained with `--classes fine_merged`) is skipped |
 | `--device auto\|cpu\|cuda:0` | `auto` | Device (`.pth` and `.onnx`) |
 | `--max-frames N` | all | Only process N frames |
 | `--fps F` | the input's | Force the output FPS (image folders: 10 by default) |

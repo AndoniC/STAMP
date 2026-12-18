@@ -27,6 +27,8 @@ Classes (``--classes``):
 * ``fine`` (default): Pedestrian -> ``person``, Car -> ``car``, Van -> ``van``, Truck -> ``truck``, Bus -> ``bus``,
   Cyclist -> ``bicycle`` and Motorcyclist -> ``motorcycle``. DAIR boxes a cyclist or motorcyclist together with the
   rider, so the footprint is the two-wheeler's and the rider is not a separate ``person``.
+* ``fine_merged``: like ``fine`` but Van -> ``car`` (6 classes). Same merge that ``--merge van=car`` does at
+  inference, applied at training time (``converted/dair_v2x_i_merged``).
 * ``person_vehicle``: the first dataset (``converted/dair_v2x_i``): Car, Van, Truck, Bus -> ``vehicle``,
   Pedestrian -> ``person``; two-wheelers dropped.
 
@@ -53,6 +55,15 @@ CLASS_SCHEMES = {
         "Pedestrian": "person",
         "Car": "car",
         "Van": "van",
+        "Truck": "truck",
+        "Bus": "bus",
+        "Cyclist": "bicycle",
+        "Motorcyclist": "motorcycle",
+    },
+    "fine_merged": {
+        "Pedestrian": "person",
+        "Car": "car",
+        "Van": "car",
         "Truck": "truck",
         "Bus": "bus",
         "Cyclist": "bicycle",
