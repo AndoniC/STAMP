@@ -572,6 +572,8 @@ class YOLOXOnnxPredictor:
         self.class_names = list(meta["class_names"])
         # Input size (height, width).
         self.input_hw = tuple(meta["input_hw"])
+        # Network precision (export_yolox_poly.py metadata; older ONNX files lack it and are FP32).
+        self.precision = str(meta.get("precision", "fp32")).upper()
         # Same dict RFDETRInference provides, for the panel.
         self.runtime_info = {"default_shape": self.input_hw, "device": self.session.get_providers()[0]}
 
@@ -636,7 +638,7 @@ class PolyModel:
             # Takes the BGR image exactly as OpenCV/GStreamer delivers it.
             self.bgr_input = True
             # Panel texts.
-            self.runtime, self.precision = "ONNX Runtime YOLOX", "FP32"
+            self.runtime, self.precision = "ONNX Runtime YOLOX", self.predictor.precision
             # GPU 0 if ONNX Runtime chose CUDA, else CPU.
             self.device = self._torch_device_label("cuda:0") if self.predictor.uses_cuda else "CPU"
         # --- rfdetr PyTorch checkpoint (RFDETRPoly or a box-only detector) ---
